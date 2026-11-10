@@ -174,7 +174,8 @@ Swift      : swift::engine:   source provider=VixSrc quality=1080p type=hls prox
 | Text input + soft keyboard | Pass — tapping the Discover field raises Gboard, `adb shell input text "dune"` lands in the field and the bound query updates live; cursor and IME toolbar render correctly |
 | Back button | Pass — first Back dismisses the IME, second Back finishes the activity and returns to the launcher |
 | Font rendering | Pass — system sans renders the large title, body and caption tokens cleanly |
-| Scrolling inertia / 60 fps | **Not testable yet** — Phase 1 pages have no scrollable content; deferred to Phase 2 (first real rows) |
+| Scrolling inertia / virtualisation | Pass — verified with a temporary 300-row `ListView` (reverted afterwards): inertial fling scrolls, only visible rows are instantiated, alternating surfaces and the scrollbar draw correctly |
+| Frame rate while scrolling | **48 fps avg**, median frame **19.1 ms**, p95 **34.5 ms** — measured with `dumpsys SurfaceFlinger --latency-clear` + `--latency` during a 300 ms fling. Note `dumpsys gfxinfo` reports *0 frames*: Slint renders through its own GL surface, outside the HWUI pipeline, so gfxinfo is useless here. This is a **software-GPU (swiftshader) emulator**, so treat it as a floor, not a device number |
 
 Insets detail: attaching `setOnApplyWindowInsetsListener` alone reported **0/0** for this native surface (insets are dispatched before the listener attached). Reading `windowManager.currentWindowMetrics.windowInsets` in `onCreate`/`onResume` gives real values; the listener is kept for later changes. Both paths push dp values into Rust atomics.
 
@@ -182,12 +183,14 @@ Insets detail: attaching `setOnApplyWindowInsetsListener` alone reported **0/0**
 
 **Engine lifecycle caveat (deliberate, Phase 6 scope):**
 - `EngineService` refuses a second `node::Start` in one process; on a request with a different port it ends the process so the next launch starts clean.
-- The service writes this session's `port|token|tmdbKey` to `files/engine/running.txt`; a restarted UI process reads it and reuses the running engine's token, so a UI restart never orphans the engine.
+- The service writes this session's `port|token|tmdbKey` to `files/engine/running.txt`; a restarted UI process reads it and **only adopts it if something is actually listening on that port** (80 ms loopback connect probe). Verified: cold start gets a fresh port/token (42711 → 36703), while a live engine is reused. The "UI process killed, engine alive" variant could not be forced from an unrooted shell.
 - After Back the service stops, but Node keeps the `:engine` process alive until Android reclaims it; a subsequent launch reuses it via the same file. Stopping the engine after several minutes in the background is explicitly Phase 6 work.
 
 ## Open items / limitations for later phases
 
 - Health endpoint reports 12 of 14 providers (two are disabled by default in CinePro).
+- Scrolling was measured on an emulator with software GL; the 48 fps figure is a floor and must be re-measured on real hardware in Phase 2 with real rows and posters.
+- `dumpsys gfxinfo` cannot see Slint frames; use `dumpsys SurfaceFlinger --latency <layer>` for Slint performance work.
 - Framework 1.1.22 has no `platform=native`, so all playback goes through the loopback proxy (Phase 4 proxy acceptance tests will exercise it).
 - Only one HLS provider returned a source for TMDb 550 during the spike; source quality varies per provider and per day, not per app bug.
 - Proxy Range/206, quality switching and subtitle fetching on device are Phase 4 work; the desktop check above only covers manifest rewriting.

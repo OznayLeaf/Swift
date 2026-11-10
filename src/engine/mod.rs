@@ -70,11 +70,18 @@ fn launch_token() -> String {
 
 /// Adopts an engine that is already running (its config is written by
 /// `EngineService`), otherwise generates a fresh port and token.
+fn engine_is_listening(port: u16) -> bool {
+    let addr = std::net::SocketAddr::from(([127, 0, 0, 1], port));
+    std::net::TcpStream::connect_timeout(&addr, Duration::from_millis(80)).is_ok()
+}
+
 fn config_from_hint(hint: &str) -> LaunchConfig {
     let parts: Vec<&str> = hint.trim().split('|').collect();
     if parts.len() == 3 {
         if let Ok(port) = parts[0].parse::<u16>() {
-            if port != 0 && !parts[1].is_empty() {
+            // Only adopt the previous session's config when that engine is still
+            // alive; otherwise this launch must get its own token.
+            if port != 0 && !parts[1].is_empty() && engine_is_listening(port) {
                 log::info!("reusing the running engine on port {port}");
                 return LaunchConfig {
                     port,
