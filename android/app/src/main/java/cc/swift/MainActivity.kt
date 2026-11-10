@@ -1,7 +1,11 @@
 package cc.swift
 
 import android.app.NativeActivity
+import android.content.Intent
+import android.os.Build
 import android.os.Bundle
+import android.util.Log
+import android.view.WindowInsets
 
 /**
  * Thin Android helper (architecture.md §3): the activity that hosts the Rust +
@@ -9,10 +13,113 @@ import android.os.Bundle
  * subclass; `android.app.lib_name` in the manifest points at libswift.so.
  *
  * All app logic and UI live in Rust/Slint. This class only does Android-only
- * plumbing (window insets and, later, hosting the ExoPlayer SurfaceView).
+ * plumbing: it reports window insets for the Slint safe areas, and starts the
+ * engine service in its own process with the launch config Rust generated.
  */
 class MainActivity : NativeActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+
+        startEngineService()
+
+        // A live path for insets (rotation, cutout changes) …
+        window.decorView.setOnApplyWindowInsetsListener { _, insets ->
+            publishInsets(insets)
+            insets
+        }
+        window.decorView.requestApplyInsets()
+
+        // … plus an initial read straight from the window metrics, because a
+        // native surface often has its insets dispatched before this listener
+        // is attached.
+        publishMetricsInsets()
+    }
+
+    override fun onResume() {
+        super.onResume()
+        publishMetricsInsets()
+    }
+
+    override fun onDestroy() {
+        // A finished activity means the user left the app: tear the engine down
+        // so the next launch starts a fresh Node runtime with a fresh token.
+        // Rotation does not recreate this activity (see configChanges).
+        if (isFinishing) {
+            stopService(Intent(this, EngineService::class.java))
+        }
+        super.onDestroy()
+    }
+
+    /** Rust owns the port, the per-launch token and the TMDb key. */
+    private fun startEngineService() {
+        // If an engine from an earlier UI process is still running, its config
+        // is on disk; hand it to Rust so the token matches.
+        val hint = runCatching { java.io.File(filesDir, "engine/running.txt").readText().trim() }
+            .getOrNull()
+            .orEmpty()
+        val config = nativeEngineConfig(hint)
+        if (config.isNullOrEmpty()) {
+            Log.e(TAG, "engine config unavailable; engine not started")
+            return
+        }
+        val parts = config.split('|')
+        if (parts.size != 3) {
+            Log.e(TAG, "malformed engine config")
+            return
+        }
+        val intent = Intent(this, EngineService::class.java).apply {
+            putExtra(EngineService.EXTRA_PORT, parts[0].toInt())
+            putExtra(EngineService.EXTRA_TOKEN, parts[1])
+            putExtra(EngineService.EXTRA_TMDB_API_KEY, parts[2])
+        }
+        startService(intent)
+        Log.i(TAG, "engine service requested on port ${parts[0]}")
+    }
+
+    private fun publishMetricsInsets() {
+        val density = resources.displayMetrics.density
+        val px = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+            val bars = windowManager.currentWindowMetrics.windowInsets
+                .getInsets(WindowInsets.Type.systemBars() or WindowInsets.Type.displayCutout())
+            intArrayOf(bars.top, bars.bottom, bars.left, bars.right)
+        } else {
+            val statusBar = resources.getIdentifier("status_bar_height", "dimen", "android")
+            val top = if (statusBar > 0) resources.getDimensionPixelSize(statusBar) else 0
+            intArrayOf(top, 0, 0, 0)
+        }
+        nativeSetInsets(px[0] / density, px[1] / density, px[2] / density, px[3] / density)
+    }
+
+    private fun publishInsets(insets: WindowInsets) {
+        val density = resources.displayMetrics.density
+        val (topPx, bottomPx, leftPx, rightPx) = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+            val bars = insets.getInsets(WindowInsets.Type.systemBars() or WindowInsets.Type.displayCutout())
+            intArrayOf(bars.top, bars.bottom, bars.left, bars.right)
+        } else {
+            @Suppress("DEPRECATION")
+            intArrayOf(
+                insets.systemWindowInsetTop,
+                insets.systemWindowInsetBottom,
+                insets.systemWindowInsetLeft,
+                insets.systemWindowInsetRight,
+            )
+        }
+        nativeSetInsets(topPx / density, bottomPx / density, leftPx / density, rightPx / density)
+    }
+
+    /** Implemented in Rust (src/engine/mod.rs); returns "port|token|tmdbKey". */
+    private external fun nativeEngineConfig(runningHint: String): String?
+
+    /** Implemented in Rust; dp values for the Slint safe-area tokens. */
+    private external fun nativeSetInsets(top: Float, bottom: Float, left: Float, right: Float)
+
+    companion object {
+        private const val TAG = "Swift"
+
+        init {
+            // NativeActivity loads android.app.lib_name during its own start-up;
+            // load it here so the JNI calls in onCreate always resolve.
+            System.loadLibrary("swift")
+        }
     }
 }

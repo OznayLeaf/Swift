@@ -1,0 +1,13 @@
+{
+  "name": "swift-engine",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "description": "Build pipeline that vendors, audits and bundles CinePro Core for embedding in Swift",
+  "scripts": {
+    "build": "node build.mjs"
+  },
+  "devDependencies": {
+    "esbuild": "^0.27.7"
+  }
+}

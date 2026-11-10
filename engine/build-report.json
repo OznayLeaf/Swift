@@ -1,0 +1,85 @@
+{
+  "generatedAt": "2026-11-10T10:59:22.104Z",
+  "cinepro": {
+    "repo": "https://github.com/cinepro-org/core.git",
+    "ref": "main-ecbc12d",
+    "commit": "ecbc12d8bd971642cd4135ea8bc96824a8b6f789",
+    "framework": "1.1.22",
+    "nodeEngine": "nodejs-mobile 24.20.0-0"
+  },
+  "cache": "memory (no Redis: no server, no URL, no client)",
+  "providers": {
+    "active": [
+      {
+        "id": "02moviedownloader",
+        "class": "MovieDownloader"
+      },
+      {
+        "id": "anyembed",
+        "class": "AnyEmbed"
+      },
+      {
+        "id": "cinesu",
+        "class": "CineSuProvider"
+      },
+      {
+        "id": "fmovies4u",
+        "class": "Fmovies4U"
+      },
+      {
+        "id": "icefy",
+        "class": "IcefyProvider"
+      },
+      {
+        "id": "peachify",
+        "class": "PeachifyProvider"
+      },
+      {
+        "id": "popr",
+        "class": "PoprProvider"
+      },
+      {
+        "id": "streammafia",
+        "class": "StreamMafiaProvider"
+      },
+      {
+        "id": "videasy",
+        "class": "VideasyProvider"
+      },
+      {
+        "id": "vidnest",
+        "class": "VidNestProvider"
+      },
+      {
+        "id": "vidrock",
+        "class": "VidRockProvider"
+      },
+      {
+        "id": "vidsrc",
+        "class": "VidSrcProvider"
+      },
+      {
+        "id": "vidzee",
+        "class": "VidZeeProvider"
+      },
+      {
+        "id": "vixsrc",
+        "class": "VixSrcProvider"
+      }
+    ],
+    "excluded": []
+  },
+  "dependencyFindings": [],
+  "postChecks": {
+    "no_ioredis_client": true,
+    "no_child_process": true,
+    "no_browser_automation": true,
+    "manifest_sniffing": true,
+    "ssrf_guard": true
+  },
+  "bundle": {
+    "path": "android/app/src/main/assets/engine/bundle.js",
+    "bytes": 1746578,
+    "sha256": "0e20ebf9daac3f9fe93d0069485efb95985733815ad6566f978bfd6a6069945e"
+  }
+}

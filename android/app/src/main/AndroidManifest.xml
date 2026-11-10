@@ -29,5 +29,12 @@
                 <category android:name="android.intent.category.LAUNCHER" />
             </intent-filter>
         </activity>
+
+        <!-- Embedded Node.js + CinePro Core. A separate process, because Node can
+             only start once per process and its memory must stay out of the UI. -->
+        <service
+            android:name="cc.swift.EngineService"
+            android:exported="false"
+            android:process=":engine" />
     </application>
 </manifest>

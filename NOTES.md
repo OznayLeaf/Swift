@@ -1,27 +1,193 @@
 # Swift — engineering notes
 
-Running log for Phase 1 (Skeleton + engine spike). Newest decisions are appended; the
-"Decisions" section is kept current.
+Running log for Phase 1 (Skeleton + engine spike). Decisions are numbered and
+kept current; the findings sections record what was measured, not assumed.
 
 ## Machine / toolchain (measured 2026-11-10)
 
 | Thing | Value |
 |---|---|
-| Rust | rustc 1.98.1 (msvc default host), stable-x86_64-pc-windows-gnu 1.99.1 installed |
-| Host linker | **No MSVC linker installed** — VS 2022 dir is empty, no Build Tools. `cargo install` failed with `link: extra operand` because Git Bash's `/usr/bin/link.exe` shadowed MSVC `link.exe`. |
-| Chosen host toolchain | `stable-x86_64-pc-windows-gnu` via `rust-toolchain.toml` (MSYS2 gcc 16.1.0 at `C:/msys64/ucrt64/bin/gcc`) |
-| Android targets installed | `aarch64-linux-android`, `x86_64-linux-android` |
-| cargo-ndk | 4.1.2 (installed with the gnu toolchain) |
+| OS / shell | Windows, commands run through Git Bash |
+| Rust | 1.98.1 (msvc, default) and 1.99.1 (`stable-x86_64-pc-windows-gnu`) |
+| Host linker | **No MSVC linker installed** (VS 2022 folder empty). `cargo install` failed with `link: extra operand` because Git Bash's `/usr/bin/link.exe` shadowed MSVC `link.exe`. |
+| Chosen host toolchain | `stable-x86_64-pc-windows-gnu` via `rust-toolchain.toml` (MSYS2 gcc 16.1.0) |
+| Android targets | `aarch64-linux-android`, `x86_64-linux-android` |
+| cargo-ndk | 4.1.2 (installed with the GNU toolchain) |
 | JDK | OpenJDK 17.0.19 (Microsoft) |
 | Node/npm | v24.18.0 / 11.16.0 |
-| Android SDK | `C:/Android-SDK` — platforms 34 & 36, build-tools 34.0.0 & 36.1.0, NDK 26.1.10909125 |
-| adb | 37.0.0 at `C:/Android-SDK/platform-tools/adb.exe` (not on PATH; use full path) |
-| Gradle | not installed standalone — use the Gradle wrapper |
-| Emulator AVD | `DutchReaderTest` (pre-existing) |
+| Android SDK | `C:/Android-SDK`: platforms 34 + 36, build-tools 34.0.0 + 36.1.0, NDK 26.1.10909125 |
+| adb | 37.0.0 at `C:/Android-SDK/platform-tools/adb.exe` (not on PATH) |
+| Gradle | not installed; wrapper 8.13 generated, distribution downloaded to `.tools/` (gitignored) |
+| AGP / Kotlin | AGP 8.13.2, Kotlin 2.1.20 |
+| Test device | AVD `DutchReaderTest`, Android 14, **x86_64**, 1080x2400, density 2.625 |
 
 ## Decisions
 
-- **D1:** Project pinned to the GNU host toolchain in `rust-toolchain.toml` — no MSVC linker exists on this machine, and the Android targets only need the host toolchain for build scripts.
-- **D2:** Slint 1.18.1 with feature `backend-android-activity-06`; `MainActivity` extends `android.app.NativeActivity` (required by that backend).
-- **D3:** Build with Gradle per spec §2 (not `xbuild`/`cargo-apk` as the Slint docs suggest), because Media3/Node `.so` and Kotlin helpers must be in one APK.
-- **D4:** Emulator `DutchReaderTest` (x86_64) is the Phase 1 test device; x86_64 `libnode.so` is published by the digidem fork, so the spike is testable there before a physical device.
+- **D1** — Project pinned to the GNU host toolchain: no MSVC linker exists, and Android targets only need the host toolchain for build scripts.
+- **D2** — Slint 1.18.1, feature `backend-android-activity-06`; `MainActivity` extends `android.app.NativeActivity` (that backend requires it).
+- **D3** — Gradle (not `xbuild`/`cargo-apk`) as the spec mandates, because Media3, Kotlin helpers and `libnode.so` must ship in one APK.
+- **D4** — The x86_64 emulator is the Phase 1 test device; the digidem runtime publishes x86_64 `libnode.so`, so the spike is testable without a physical device.
+- **D5** — The `:engine` process boots Node from a **separate Rust cdylib** (`engine-host/`), not C++ and not Kotlin. `node::Start` is called through its mangled symbol `_ZN4node5StartEiPPc` (verified present in both packaged ABIs). Kotlin's `EngineService` only loads libraries, stages the bundle from assets and calls one native function — so all engine logic stays in Rust/JS.
+- **D6** — **No Redis patch needed**: CinePro reads `CACHE_TYPE` and defaults to `memory`. `ioredis` is only constructed when `type === 'redis'`. We force `CACHE_TYPE=memory` *and* alias `ioredis` to a throwing stub so the package cannot reach the bundle.
+- **D7** — The engine is **not** run through CinePro's `src/server.ts` (it calls `main()` on import and uses runtime directory discovery, which a single-file bundle cannot do). `engine/main.js` reproduces its config exactly and registers the audited providers from a generated barrel. This is a wrapper, not a fork: no CinePro source file is modified.
+- **D8** — Proxy token is a **header only** (`X-Swift-Token`), never a query parameter, so it cannot leak into manifest URLs, logs or `Referer`. ExoPlayer will add it only for `127.0.0.1` requests (Phase 4). A query-parameter fallback is unnecessary because the app controls every request to the proxy.
+- **D9** — The engine's public port is a **token gate in front of** CinePro's internal port (chosen by Node itself). CinePro is told `publicUrl = http://127.0.0.1:<gate>`, so every proxy URL it generates points at the gate.
+- **D10** — The TMDb **v3** key the engine needs is derived from the v4 token's `aud` claim (§7 permits a second constant). Verified: `GET /3/movie/550?api_key=<aud>` returns HTTP 200.
+- **D11** — Engine memory: `NODE_OPTIONS=--max-old-space-size-percentage=35` rather than an absolute cap, because device RAM varies widely (EMBEDDING.md recommendation).
+- **D12** — Safe-area insets are read in `MainActivity` (a thin helper) into `@JvmField` floats and polled by Rust every 500 ms, then pushed into Slint's `Theme` tokens. Polling was chosen over `PollEvent` because the insets also change on cutout/rotation without a content-rect event.
+
+## Findings: Slint on Android
+
+- Latest crate at time of writing: **slint 1.18.1**. Android backend = `backend-android-activity-06`, built on `android-activity` 0.6.
+- The APK's activity **must be `android.app.NativeActivity` or a subclass**, with `<meta-data android:name="android.app.lib_name" android:value="swift"/>` pointing at `libswift.so`.
+- The cdylib exports both `android_main` and `ANativeActivity_onCreate` (checked with `llvm-nm -D`).
+- Slint's Android build script (`i-slint-backend-android-activity`) compiles and dexes a Java helper at build time and **panics with "No Android platforms found"** unless it can locate `android.jar`. Fixed by exporting `ANDROID_JAR`, `ANDROID_BUILD_TOOLS_VERSION`, `ANDROID_HOME`/`ANDROID_SDK_ROOT` for the cargo invocation (Gradle does this). JDK 17 is correct; JDK 21 breaks D8.
+- Language differences found while writing the UI (already 1.18, not 0.x):
+  - `Path.viewbox-width/height` take **plain numbers**, not lengths.
+  - `Path` has **no** `horizontal-alignment`/`vertical-alignment`; center with layout or `x:`/`y:` expressions.
+  - A component property named `commands` collides with `Path.commands` ("Cannot override property").
+  - `@children` may appear **once** per element tree.
+  - `TextInput` has **no** `placeholder-text`/`placeholder-color` (those belong to the `LineEdit` widget). Draw a `Text` behind it, or use `LineEdit`.
+- Renderer: default (Skia/GL) works on the emulator; solid colours render correctly, no transparency tricks used.
+
+## Findings: CinePro Core
+
+- Repo `github.com/cinepro-org/core`, docs `docs.cinepro.cc`, spec `github.com/omss-spec/omss-spec` (**OMSS v1.1, Final, released 2026-06-15**).
+- Pinned: tag `main-ecbc12d` = commit `ecbc12d8bd971642cd4135ea8bc96824a8b6f789` (2026-05-19).
+- `package.json`: `@omss/framework ^1.1.19` (resolved **1.1.22**), `cheerio`, `crypto-js`, `dotenv`. Dev: tsx/typescript. **No native modules anywhere.**
+- Framework deps: `fastify` 5.7, `@fastify/cors`, `ioredis`, `dotenv`. Node engine `>=18`; README says Node 20+.
+- **Redis**: optional. `CACHE_TYPE` = `memory` (default) | `redis`. `createCacheService` returns `MemoryCacheService` (a `Map` with TTLs and a 60 s sweeper) unless `type === 'redis'`. No rate limiter and no other Redis use in the codebase. → nothing to patch; see D6.
+- Env vars: `PORT`, `HOST`, `PUBLIC_URL`, `NODE_ENV`, `CORS_ORIGIN`, `TMDB_API_KEY`, `TMDB_CACHE_TTL`, `CACHE_TYPE`, `REDIS_HOST/PORT/PASSWORD`, `STREMIO_ADDON`, `MCP_ENABLED`.
+- Endpoints: `GET /`, `/v1`, `/v1/health`, `/v1/movies/:id`, `/v1/tv/:id/seasons/:s/episodes/:e`, `/v1/refresh/:responseId`, `/v1/proxy?data=<urlencoded JSON {url,headers}>`. (Stremio/MCP routes only when enabled — both off.)
+- **TMDb key format**: `TMDBService` calls `https://api.themoviedb.org/3/...?api_key=<key>` — a **v3 key only**; a v4 bearer token would 401. Handled via D10.
+- Response shape (real, from `/v1/movies/550`): `{ responseId, expiresAt, sources[], subtitles[], diagnostics[] }`. Note **`responseId`**, not the spec's `id`. Source: `{ url, type: "hls"|"mp4"|..., quality: "1080p"|"Auto", streamable, audioTracks: [{...}], provider: {id,name} }`. Quality is the provider's raw string, *not* the OMSS `FHD`/`HD` enum. `models.rs` follows the real shape.
+- **Providers**: 14 modules in `src/providers/`, all pure JS/TS, auto-discovered at runtime by scanning the directory (`registry.discoverProviders`). All 14 pass the audit. Health reported "Running with 12 provider(s)" because `getEnabledProviders()` filters two disabled-by-default providers.
+- Framework does **not** implement OMSS's `?platform=native` (no occurrence of `platform` in the package), so every source URL is a proxy URL. The "skip the proxy, pass headers" shortcut from §8/§10 is therefore unavailable with this version — recorded for Phase 4.
+- `src/server.ts` ends with `main().catch(() => process.exit(1))`, which hides startup errors. Not patched (we don't run it); the wrapper logs instead.
+- Startup errors that would have been silent now surface through `engine/main.js`.
+
+### CinePro proxy: what it does, and the patch
+
+The framework's `ProxyService` **does** rewrite HLS manifests, but four gaps broke the app's requirements:
+
+1. **Detection** — only by `Content-Type` or an `.m3u8/.mpd` URL suffix; a playlist served as `text/plain` or `/x.jpg` was returned unrewritten. → body is now sniffed for `#EXTM3U`.
+2. **Base URL** — child URIs were resolved against the *requested* URL, not the post-redirect `response.url`. → rewritten against `response.url`.
+3. **Content-Length** — the rewritten body changed length but upstream `Content-Length` was forwarded (truncation/hang). → now reports the actual body length.
+4. **SSRF** — the proxy would fetch any URL, including loopback/private. → `assertPublicTarget` refuses `localhost`, `::1`, `0.0.0.0`, `127/8`, `10/8`, `172.16/12`, `192.168/16`, `169.254/16`.
+
+Applied as a build-time transform (`engine/patches/framework-proxy.mjs`) with **anchored, unique** string replacements; the build fails loudly if an anchor disappears on a CinePro/framework update. Verified end to end on desktop: master playlist 200 with `application/vnd.apple.mpegurl`, `Content-Length` == body length, and **every** URI (variants, `#EXT-X-MEDIA` audio, `#EXT-X-MEDIA` subtitles) rewritten to `/v1/proxy?data=...`; request without the token → **403**.
+
+## Findings: nodejs-mobile
+
+- Fork `digidem/nodejs-mobile`, release **v24.20.0-0** (Node 24.20.0, V8 13.6). Downloads: `nodejs-mobile-android-<ver>.zip` containing `bin/{arm64-v8a,armeabi-v7a,x86_64}/libnode.so` and `include/node`.
+- Built with NDK r27d; **minSdk 24**; 16 KB page size supported.
+- `EMBEDDING.md` requirements, all implemented:
+  - `TMPDIR` must point at `cacheDir` (Android has no `/tmp`; `os.tmpdir()` otherwise returns `/tmp` and `ENOENT`).
+  - `HOME` → `filesDir` (npm-ish code calls `os.homedir()` unconditionally).
+  - `NODE_COMPILE_CACHE` + `NODE_COMPILE_CACHE_PORTABLE=1` in the cache dir.
+  - Cap the heap via `NODE_OPTIONS` (`--max-old-space-size-percentage`), because V8 sizes old space from device RAM and exceeding the cgroup limit kills the whole app.
+  - Two Node instances per process are impossible → separate `:engine` process, as the spec requires.
+- `node::Start(int, char**)` is exported as `_ZN4node5StartEiPPc` in x86_64 and arm64-v8a; called from Rust with `#[link_name]` + `-lnode` (see D5).
+
+## Build commands (exact)
+
+Environment for every cargo-ndk invocation:
+
+```bash
+export ANDROID_HOME=C:/Android-SDK
+export ANDROID_JAR=C:/Android-SDK/platforms/android-36/android.jar
+export ANDROID_BUILD_TOOLS_VERSION=36.1.0
+export ANDROID_NDK_HOME=C:/Android-SDK/ndk/26.1.10909125
+export ANDROID_NDK_ROOT=$ANDROID_NDK_HOME
+```
+
+Engine bundle (also run by Gradle):
+
+```bash
+node engine/fetch-nodejs-mobile.mjs   # downloads the pinned runtime once
+cd engine && npm install && node build.mjs
+```
+
+Rust:
+
+```bash
+cargo ndk -t x86_64 -o android/app/src/main/jniLibs build --release
+(cd engine-host && cargo ndk -t x86_64 -o ../android/app/src/main/jniLibs build --release)
+```
+
+APK (debug, emulator ABI only):
+
+```bash
+cd android && ./gradlew :app:assembleDebug -PrustAbis=x86_64
+adb install -r app/build/outputs/apk/debug/app-debug.apk
+adb shell am start -n cc.swift/.MainActivity
+adb logcat -s Swift SwiftEngine
+```
+
+`-PrustAbis=arm64-v8a,x86_64` (default) builds both packaged ABIs.
+
+## Desktop spike results (before the Android embedding)
+
+Bundle run under desktop Node 24 with `SWIFT_ENGINE_PORT=18080`:
+
+- token gate: `/v1/health` → **403** without `X-Swift-Token`, **200** with it;
+- `[Cache] Using in-memory cache` in the log — no Redis client, no connection attempt;
+- `GET /v1/movies/550` → **200** in ~23 s, **1 source** (VixSrc, `1080p`, `hls`) and **32 subtitles**, plus per-provider `PROVIDER_ERROR` diagnostics which did not fail the request;
+- proxied master playlist: correct content type, matching `Content-Length`, every child URI rewritten.
+
+## Failures and how they were resolved
+
+| Failure | Cause | Resolution |
+|---|---|---|
+| `cargo install cargo-ndk` → `link: extra operand` | Git Bash `link.exe` shadowed the (missing) MSVC linker | installed with the GNU toolchain; project pinned to it (D1) |
+| Slint build script: `No Android platforms found` | `android-build` crate could not find `android.jar` | export `ANDROID_JAR` + build-tools version (Gradle sets them) |
+| Gradle: `NDK is not installed` | AGP's default NDK version was absent | `ndkVersion = "26.1.10909125"` in `app/build.gradle.kts` |
+| esbuild: cannot resolve `@omss/framework` | dependency lives in the vendored checkout | `nodePaths` → `engine/.vendor/core/node_modules` |
+| esbuild: cannot resolve `./x.js` → `x.ts` | CinePro's TS uses ESM `.js` specifiers from a JS entry | `swift-ts-specifier` resolve plugin |
+| Post-build check flagged the word `ioredis` | the check was too naive (it matched the stub's own message) | check now looks for `require("ioredis")` |
+| `main.js` imported `../.vendor/...` | wrong relative depth from `engine/` | `./.vendor/...` |
+
+## Phase 1 device results (emulator DutchReaderTest, Android 14, x86_64)
+
+**Engine spike — passed on device.** Logcat (`adb logcat -s Swift SwiftEngine`):
+
+```
+Swift      : engine service requested on port 42711
+SwiftEngine: staged engine bundle 0e20ebf9daac3f9f…
+SwiftEngine: swift_engine_host: starting node on 127.0.0.1:42711
+Swift      : swift::engine: engine ready on http://127.0.0.1:42711 with 12 providers
+Swift      : swift::engine: engine returned 1 sources and 32 subtitles for TMDb 550
+Swift      : swift::engine:   source provider=VixSrc quality=1080p type=hls proxied=true url=http://127.0.0.1:42711/v1/proxy?data=…
+```
+
+- Boot to engine ready: **~1.0 s** (engine starts in parallel with the first frame; the UI never waits for it).
+- No Redis: `grep -ci redis` over the whole logcat session = **0**. Provider set logged at startup, 14 registered / 12 enabled.
+- `engine/build-report.json`: 14 active, 0 excluded; post-checks all true (`no_ioredis_client`, `no_child_process`, `no_browser_automation`, `manifest_sniffing`, `ssrf_guard`).
+- Memory: `:engine` **TOTAL PSS ≈ 100 MB** (RSS ≈ 165 MB), UI process PSS ≈ 65–73 MB. Inside the §12 budget of ~150 MB PSS.
+
+**Slint on Android checks (§11)**
+
+| Check | Result |
+|---|---|
+| Five tabs navigate | Pass — taps switch pages, active tab turns accent blue |
+| Safe-area insets | Pass — top **48.76 dp**, bottom **24 dp** on this AVD; title clears the status bar, tab labels clear the gesture bar |
+| Text input + soft keyboard | Pass — tapping the Discover field raises Gboard, `adb shell input text "dune"` lands in the field and the bound query updates live; cursor and IME toolbar render correctly |
+| Back button | Pass — first Back dismisses the IME, second Back finishes the activity and returns to the launcher |
+| Font rendering | Pass — system sans renders the large title, body and caption tokens cleanly |
+| Scrolling inertia / 60 fps | **Not testable yet** — Phase 1 pages have no scrollable content; deferred to Phase 2 (first real rows) |
+
+Insets detail: attaching `setOnApplyWindowInsetsListener` alone reported **0/0** for this native surface (insets are dispatched before the listener attached). Reading `windowManager.currentWindowMetrics.windowInsets` in `onCreate`/`onResume` gives real values; the listener is kept for later changes. Both paths push dp values into Rust atomics.
+
+**Keyboard/IME limitation (recorded, not fixed here):** the IME overlays the Slint surface instead of resizing it — `adjustResize` has no effect on `NativeActivity`'s native window. Harmless today (the search field sits at the top), but Discover must consume IME insets when results and grid scrolling arrive in Phase 6.
+
+**Engine lifecycle caveat (deliberate, Phase 6 scope):**
+- `EngineService` refuses a second `node::Start` in one process; on a request with a different port it ends the process so the next launch starts clean.
+- The service writes this session's `port|token|tmdbKey` to `files/engine/running.txt`; a restarted UI process reads it and reuses the running engine's token, so a UI restart never orphans the engine.
+- After Back the service stops, but Node keeps the `:engine` process alive until Android reclaims it; a subsequent launch reuses it via the same file. Stopping the engine after several minutes in the background is explicitly Phase 6 work.
+
+## Open items / limitations for later phases
+
+- Health endpoint reports 12 of 14 providers (two are disabled by default in CinePro).
+- Framework 1.1.22 has no `platform=native`, so all playback goes through the loopback proxy (Phase 4 proxy acceptance tests will exercise it).
+- Only one HLS provider returned a source for TMDb 550 during the spike; source quality varies per provider and per day, not per app bug.
+- Proxy Range/206, quality switching and subtitle fetching on device are Phase 4 work; the desktop check above only covers manifest rewriting.

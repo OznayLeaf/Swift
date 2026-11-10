@@ -1,5 +1,6 @@
 # Rust
 /target
+/engine-host/target
 **/*.rs.bk
 
 # Local tooling (downloaded Gradle distribution)
@@ -30,3 +31,6 @@
 .DS_Store
 Thumbs.db
 *.log
+
+# Generated provider barrel (engine/build.mjs)
+/engine/.build

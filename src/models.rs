@@ -1,0 +1,65 @@
+//! Shared data types.
+//!
+//! The stream types follow the real OMSS v1.1 response shape returned by the
+//! embedded engine (architecture.md §5 allows adjusting them): quality is the
+//! string a provider reports ("1080p", "Auto"), `type` is hls/mp4/mkv/dash, and
+//! every URL the engine hands back points at the tokenized loopback proxy.
+
+use serde::Deserialize;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum MediaKind {
+    Movie,
+    Tv,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+pub struct ProviderRef {
+    #[serde(default)]
+    pub id: String,
+    #[serde(default)]
+    pub name: String,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+pub struct StreamSource {
+    pub url: String,
+    #[serde(default)]
+    pub quality: String,
+    #[serde(default, rename = "type")]
+    pub kind: String,
+    #[serde(default)]
+    pub streamable: bool,
+    #[serde(default)]
+    pub provider: Option<ProviderRef>,
+}
+
+impl StreamSource {
+    pub fn is_hls(&self) -> bool {
+        self.kind.eq_ignore_ascii_case("hls")
+    }
+
+    /// True when the URL points at the local engine proxy rather than the origin.
+    pub fn proxied(&self) -> bool {
+        self.url.starts_with("http://127.0.0.1") || self.url.starts_with("http://localhost")
+    }
+}
+
+#[derive(Debug, Clone, Deserialize)]
+pub struct SubtitleTrack {
+    pub url: String,
+    #[serde(default)]
+    pub language: String,
+    #[serde(default)]
+    pub label: String,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+pub struct ResolvedMedia {
+    #[serde(default, rename = "responseId")]
+    pub response_id: String,
+    #[serde(default)]
+    pub sources: Vec<StreamSource>,
+    #[serde(default)]
+    pub subtitles: Vec<SubtitleTrack>,
+}

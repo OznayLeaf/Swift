@@ -8,8 +8,22 @@ publish = false
 name = "swift"
 crate-type = ["cdylib"]
 
+[workspace]
+# The :engine process's native half is a separate crate with its own target dir.
+exclude = ["engine-host"]
+
 [dependencies]
+android_logger = "0.15.1"
+jni = "0.21"
+log = "0.4.35"
+ndk-context = "0.1.1"
+reqwest = { version = "0.13.5", default-features = false, features = ["rustls", "json"] }
+serde = { version = "1.0.229", features = ["derive"] }
+serde_json = "1.0.154"
 slint = { version = "=1.18.1", features = ["backend-android-activity-06"] }
+thiserror = "2.0.21"
+tokio = { version = "1.54.1", features = ["rt-multi-thread", "time", "sync"] }
+tracing = "0.1.44"
 
 [build-dependencies]
 slint-build = "=1.18.1"
