@@ -13,6 +13,54 @@ pub enum MediaKind {
     Tv,
 }
 
+impl MediaKind {
+    /// Studio id used by the UI models (`Poster.kind`).
+    pub fn code(self) -> i32 {
+        match self {
+            MediaKind::Movie => 0,
+            MediaKind::Tv => 1,
+        }
+    }
+
+    pub fn label(self) -> &'static str {
+        match self {
+            MediaKind::Movie => "movie",
+            MediaKind::Tv => "tv",
+        }
+    }
+}
+
+/// A catalog title from TMDb (architecture.md §5).
+///
+/// Certifications, genres and runtime arrive with the detail screen in Phase 3;
+/// the list endpoints do not carry them.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Title {
+    pub id: u64,
+    pub kind: MediaKind,
+    pub name: String,
+    pub year: Option<u16>,
+    pub overview: String,
+    pub poster_path: Option<String>,
+    pub backdrop_path: Option<String>,
+    pub rating: f32,
+    pub certification: Option<String>,
+}
+
+impl Title {
+    /// "2006 · 7.9" — the one metadata line every card and hero shares.
+    pub fn meta_line(&self) -> String {
+        let mut parts: Vec<String> = Vec::new();
+        if let Some(year) = self.year {
+            parts.push(year.to_string());
+        }
+        if self.rating > 0.0 {
+            parts.push(format!("{:.1}", self.rating));
+        }
+        parts.join(" \u{b7} ")
+    }
+}
+
 #[derive(Debug, Clone, Deserialize)]
 pub struct ProviderRef {
     #[serde(default)]

@@ -1,0 +1,36 @@
+import { Theme } from "../theme.slint";
+
+// Filled button. Solid surfaces only — no glass, no translucency (§11).
+// Width is set by the caller so two buttons can sit on one line predictably.
+export component PillButton inherits Rectangle {
+    in property <string> label;
+    in property <bool> primary: true;
+    callback clicked;
+
+    height: 44px;
+    border-radius: Theme.radius-button;
+    background: primary ? Theme.accent : Theme.surface-elevated;
+
+    states [
+        pressed when touch.pressed : {
+            background: primary ? #0670DB : Theme.surface;
+        }
+    ]
+
+    animate background { duration: Theme.motion-fast; easing: ease-out; }
+
+    Text {
+        text: root.label;
+        color: root.primary ? #FFFFFF : Theme.text-primary;
+        font-size: Theme.font-body;
+        font-weight: Theme.weight-semibold;
+        horizontal-alignment: center;
+        vertical-alignment: center;
+        width: 100%;
+        height: 100%;
+    }
+
+    touch := TouchArea {
+        clicked => { root.clicked(); }
+    }
+}

@@ -1,4 +1,5 @@
 import { Theme } from "theme.slint";
+import { CatalogRow, HeroData } from "data.slint";
 import { TabBar } from "components/tab_bar.slint";
 import { MoviesPage } from "pages/movies.slint";
 import { TvPage } from "pages/tv.slint";
@@ -19,14 +20,45 @@ export component MainWindow inherits Window {
     in-out property <string> engine-status: "Starting";
     in-out property <string> engine-detail: "";
 
+    // Catalog state, filled by src/catalog.rs.
+    in-out property <[CatalogRow]> movies-rows;
+    in-out property <HeroData> movies-hero;
+    in-out property <bool> movies-loading: true;
+    in-out property <string> movies-error: "";
+
+    in-out property <[CatalogRow]> tv-rows;
+    in-out property <HeroData> tv-hero;
+    in-out property <bool> tv-loading: true;
+    in-out property <string> tv-error: "";
+
+    callback movies-retry;
+    callback tv-retry;
+    callback open-title(int, int);
+
     VerticalLayout {
-        padding-bottom: Theme.safe-bottom;
+        // Keep the tab bar clear of the gesture bar, with a little breathing
+        // room so the labels never touch it.
+        padding-bottom: Theme.safe-bottom + Theme.space-2;
 
         Rectangle {
             vertical-stretch: 1;
 
-            if root.current-tab == 0: MoviesPage {}
-            if root.current-tab == 1: TvPage {}
+            if root.current-tab == 0: MoviesPage {
+                rows: root.movies-rows;
+                hero: root.movies-hero;
+                loading: root.movies-loading;
+                error: root.movies-error;
+                retry => { root.movies-retry(); }
+                open(row, card) => { root.open-title(row, card); }
+            }
+            if root.current-tab == 1: TvPage {
+                rows: root.tv-rows;
+                hero: root.tv-hero;
+                loading: root.tv-loading;
+                error: root.tv-error;
+                retry => { root.tv-retry(); }
+                open(row, card) => { root.open-title(row, card); }
+            }
             if root.current-tab == 2: DiscoverPage { query <=> root.discover-query; }
             if root.current-tab == 3: WatchLaterPage {}
             if root.current-tab == 4: SettingsPage {

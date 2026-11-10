@@ -20,6 +20,9 @@ class MainActivity : NativeActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
 
+        // Rust needs somewhere to cache catalog JSON and poster images.
+        nativeSetPaths(filesDir.absolutePath, cacheDir.absolutePath)
+
         startEngineService()
 
         // A live path for insets (rotation, cutout changes) …
@@ -112,6 +115,9 @@ class MainActivity : NativeActivity() {
 
     /** Implemented in Rust; dp values for the Slint safe-area tokens. */
     private external fun nativeSetInsets(top: Float, bottom: Float, left: Float, right: Float)
+
+    /** Implemented in Rust (src/paths.rs); private app directories. */
+    private external fun nativeSetPaths(filesDir: String, cacheDir: String)
 
     companion object {
         private const val TAG = "Swift"

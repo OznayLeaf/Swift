@@ -1,12 +1,5 @@
-import { Theme } from "../theme.slint";
-import { PageScaffold } from "../components/page_scaffold.slint";
-import { EmptyState } from "../components/empty_state.slint";
+import { CatalogPage } from "../components/catalog_page.slint";
 
-export component TvPage inherits PageScaffold {
+export component TvPage inherits CatalogPage {
     title: "TV Shows";
-
-    EmptyState {
-        title: "No shows yet";
-        body: "Episodes, seasons and progress arrive in the next phase.";
-    }
 }

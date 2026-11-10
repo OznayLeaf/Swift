@@ -1,0 +1,64 @@
+import { Theme } from "../theme.slint";
+
+// Loading placeholders that match the real row geometry exactly, so nothing
+// shifts when the images and titles arrive (§11 "no layout shift").
+component SkeletonBar inherits Rectangle {
+    height: 16px;
+    border-radius: 6px;
+    background: Theme.surface;
+}
+
+component SkeletonCard inherits Rectangle {
+    width: 132px;
+    height: 240px;
+    background: transparent;
+
+    VerticalLayout {
+        spacing: 6px;
+
+        SkeletonBar { width: 100%; height: 198px; }
+
+        Rectangle {
+            height: 12px;
+            background: transparent;
+        }
+        SkeletonBar { width: 84%; height: 12px; }
+        SkeletonBar { width: 52%; height: 10px; }
+    }
+}
+
+component SkeletonRow inherits VerticalLayout {
+    spacing: Theme.space-3;
+
+    HorizontalLayout {
+        padding-left: Theme.safe-left + Theme.space-4;
+        padding-right: Theme.safe-right + Theme.space-4;
+
+        SkeletonBar {
+            width: 148px;
+            height: 22px;
+            horizontal-stretch: 0;
+        }
+    }
+
+    HorizontalLayout {
+        height: 240px;
+        spacing: Theme.space-3;
+        padding-left: Theme.safe-left + Theme.space-4;
+        padding-right: Theme.safe-right + Theme.space-4;
+
+        SkeletonCard {}
+        SkeletonCard {}
+        SkeletonCard {}
+        SkeletonCard {}
+        SkeletonCard {}
+    }
+}
+
+export component SkeletonRows inherits VerticalLayout {
+    spacing: Theme.space-5;
+
+    SkeletonRow {}
+    SkeletonRow {}
+    SkeletonRow {}
+}

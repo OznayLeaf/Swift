@@ -34,6 +34,14 @@ kept current; the findings sections record what was measured, not assumed.
 - **D9** — The engine's public port is a **token gate in front of** CinePro's internal port (chosen by Node itself). CinePro is told `publicUrl = http://127.0.0.1:<gate>`, so every proxy URL it generates points at the gate.
 - **D10** — The TMDb **v3** key the engine needs is derived from the v4 token's `aud` claim (§7 permits a second constant). Verified: `GET /3/movie/550?api_key=<aud>` returns HTTP 200.
 - **D11** — Engine memory: `NODE_OPTIONS=--max-old-space-size-percentage=35` rather than an absolute cap, because device RAM varies widely (EMBEDDING.md recommendation).
+- **D13** — **Three cache layers, cached-first rendering.** `tmdb::Client` keeps a memory map (30 min TTL), a disk copy of every raw response under `cache/tmdb/<hash>.json` (also 30 min TTL), and falls back to *any* age when the network fails. A page paints the disk copy first, then refreshes every row in parallel and republishes as answers arrive (§12 wants the first frame fast, §14 wants offline survival).
+- **D14** — **TLS uses bundled Mozilla roots**, not the platform verifier. `reqwest` 0.13 defaults to `rustls-platform-verifier`, which on Android panics ("Expect rustls-platform-verifier to be initialized") unless a JVM context is handed to it — extra Kotlin glue and a second `jni` version. Instead the client is built with `use_preconfigured_tls(rustls::ClientConfig)` over `webpki_roots`. Only TMDb and its image CDN are reached from Rust; ExoPlayer does its own TLS in Phase 4.
+- **D15** — **Images: disk cache of encoded bytes, decode off-thread, Slint image built on the UI thread.** `slint::Image` is `!Send`, so the worker returns raw RGBA and the event-loop closure wraps it. No decoded cache in Rust: the Slint models own each poster, so a second copy would only double memory.
+- **D16** — **Row models are stable `ModelRc<Poster>` handles.** A poster arrives later and is written with `set_row_data(index, …)`. The outer `[CatalogRow]` model is rebuilt on every publish; inner models are reused, so an image never lands in the wrong card or gets lost.
+- **D17** — **14 cards per shelf, posters decoded at 360 px wide.** TMDb returns 20; each extra card is a decoded image held for the life of the page. 14 already scrolls past two screens, and 360 px covers the 132 dp card at ~2.7× density. This cut UI PSS from 216 MB to 170 MB with both pages visited.
+- **D18** — **Offline is explicit.** If every row's refresh fails the page shows "You're offline…" with a **Retry** that re-runs the load; cached rows stay visible. A single flaky row is only logged. Messages differ for "nothing cached" vs "showing saved titles".
+- **D19** — **Edge padding (user request):** page titles sit at `safe-top + 24 dp`, and the tab bar at `safe-bottom + 8 dp` above the gesture bar. Scrollable pages end with 32 dp of breathing room.
+- **D20** — **Pull-to-refresh is not in Phase 2.** Cached-first paint plus the Retry banner cover refresh; a gesture would need its own overscroll handling and is deferred to Phase 6 polish.
 - **D12** — Safe-area insets are read in `MainActivity` (a thin helper) into `@JvmField` floats and polled by Rust every 500 ms, then pushed into Slint's `Theme` tokens. Polling was chosen over `PollEvent` because the insets also change on cutout/rotation without a content-rect event.
 
 ## Findings: Slint on Android
@@ -146,6 +154,11 @@ Bundle run under desktop Node 24 with `SWIFT_ENGINE_PORT=18080`:
 | esbuild: cannot resolve `./x.js` → `x.ts` | CinePro's TS uses ESM `.js` specifiers from a JS entry | `swift-ts-specifier` resolve plugin |
 | Post-build check flagged the word `ioredis` | the check was too naive (it matched the stub's own message) | check now looks for `require("ioredis")` |
 | `main.js` imported `../.vendor/...` | wrong relative depth from `engine/` | `./.vendor/...` |
+| **SIGABRT on first HTTPS request** | `rustls-platform-verifier` panics on Android without JVM init | switch to bundled `webpki-roots` + `use_preconfigured_tls` (D14) |
+| `no method named query` on `RequestBuilder` | reqwest 0.13 made `query` a disabled-by-default feature | add `"query"` to the reqwest features |
+| `cannot find fs in tokio` | `tokio::fs` needs the `fs` feature | added |
+| `*mut () cannot be sent between threads` | `slint::Image` is `!Send` | move raw RGBA, build the image in the event loop (D15) |
+| `specs does not live long enough` | spawned task borrowed the row spec | capture the heading by value before `spawn` |
 
 ## Phase 1 device results (emulator DutchReaderTest, Android 14, x86_64)
 
@@ -186,10 +199,42 @@ Insets detail: attaching `setOnApplyWindowInsetsListener` alone reported **0/0**
 - The service writes this session's `port|token|tmdbKey` to `files/engine/running.txt`; a restarted UI process reads it and **only adopts it if something is actually listening on that port** (80 ms loopback connect probe). Verified: cold start gets a fresh port/token (42711 → 36703), while a live engine is reused. The "UI process killed, engine alive" variant could not be forced from an unrooted shell.
 - After Back the service stops, but Node keeps the `:engine` process alive until Android reclaims it; a subsequent launch reuses it via the same file. Stopping the engine after several minutes in the background is explicitly Phase 6 work.
 
+## Phase 2 device results (same emulator)
+
+Confirmed TMDb endpoints against the live API before writing the client: `trending/movie/week`, `movie/popular`, `movie/top_rated`, `discover/movie?with_genres=…`, `trending/tv/week`, `tv/popular`, `tv/top_rated`, `genre/movie/list`, `genre/tv/list` — all HTTP 200 with the hardcoded read token.
+
+| Check | Result |
+|---|---|
+| Movies page | Real hero (backdrop, title, meta, 3-line overview, Watch / Watch Later) plus 5 shelves: Trending, Popular, Top Rated, Action, Comedy |
+| TV Shows page | Same structure with its own hero and Drama / Sci-Fi & Fantasy shelves |
+| Vertical scrolling | Pass — hero and rows scroll as one page |
+| Horizontal shelves | Pass — each strip flicks independently (content-width 2900 px vs 411 px viewport; verified `content-x` reaching -450 px) |
+| Posters | 14 per shelf, decoded to 360 px, round corners, title + "year · rating" line |
+| Skeletons | Shown while the first load runs (block geometry matches the real rows, so nothing shifts) |
+| Cold start | **604 ms** `am start -W TotalTime` with warm caches — inside the §12 1.5 s budget |
+| Offline with cache | Full catalog and posters render instantly; no error shown because the cached JSON is still young (by design) |
+| Offline, empty cache | Skeletons, then "You're offline. Check your connection and try again." with Retry, no crash |
+| Retry | Tapping it logs `movies retry requested`, reloads, and repopulates the page once the network returns |
+| Disk cache | 152 poster files + 10 TMDb JSON files after one session |
+| Memory | UI process **170 MB PSS** with both pages visited (engine unchanged at ~98 MB) |
+
+**Slint findings from this phase** (all cost a build cycle):
+- `viewport-width/height` on `Flickable` is **deprecated** in 1.18 → `content-width` / `content-height`.
+- A percentage only converts to a length for `width`, `height`, `preferred-width`, `preferred-height`; a custom `in property <length>` cannot take `100%`.
+- `Text` is **not a layout element**: `padding-left/right` on it does nothing. Wrap it in a `HorizontalLayout` that carries the padding.
+- `clip` is only allowed on `Rectangle` and `Path` — not on `Flickable` (it clips its content anyway).
+- There is no `%` operator: use `Math.mod(a, b)`.
+- Binding `Flickable.content-width` to the inner layout's `preferred-width` collapses (it evaluates to 32 px before layout). Compute it from the model instead.
+- To reference an element's own properties from a child (`Timer`, `debug()`), give the element an id first.
+- Nested Flickables are fine: a vertical page Flickable and horizontal shelves coexist; the drag has to start on the cards, not on the heading.
+
 ## Open items / limitations for later phases
 
 - Health endpoint reports 12 of 14 providers (two are disabled by default in CinePro).
-- Scrolling was measured on an emulator with software GL; the 48 fps figure is a floor and must be re-measured on real hardware in Phase 2 with real rows and posters.
+- Scrolling was measured on an emulator with software GL; the 48 fps figure (Phase 1) is a floor and must be re-measured on real hardware.
+- UI memory grows with every poster kept in the models (14 × 5 rows × 2 pages). A viewport-based release, or loading only visible cards, is Phase 6 performance work.
+- Hero and card taps are wired to `open-title` but intentionally do nothing until the detail screen exists (Phase 3).
+- Pull-to-refresh is not implemented (D20).
 - `dumpsys gfxinfo` cannot see Slint frames; use `dumpsys SurfaceFlinger --latency <layer>` for Slint performance work.
 - Framework 1.1.22 has no `platform=native`, so all playback goes through the loopback proxy (Phase 4 proxy acceptance tests will exercise it).
 - Only one HLS provider returned a source for TMDb 550 during the spike; source quality varies per provider and per day, not per app bug.

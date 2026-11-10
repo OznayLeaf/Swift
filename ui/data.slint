@@ -1,0 +1,25 @@
+// UI-facing view models. Rust fills these; they are not TMDb response shapes.
+
+export struct Poster {
+    id: int,
+    // 0 = movie, 1 = TV (MediaKind::code in Rust).
+    kind: int,
+    title: string,
+    // "2024 · 8.1"
+    meta: string,
+    poster: image,
+}
+
+export struct CatalogRow {
+    heading: string,
+    items: [Poster],
+}
+
+export struct HeroData {
+    id: int,
+    kind: int,
+    title: string,
+    meta: string,
+    overview: string,
+    backdrop: image,
+}

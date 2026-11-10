@@ -1,8 +1,11 @@
 slint::include_modules!();
 
 mod app;
+mod catalog;
 mod engine;
+mod images;
 mod models;
+mod paths;
 mod tmdb;
 
 #[cfg(target_os = "android")]

@@ -1,0 +1,46 @@
+import { Theme } from "../theme.slint";
+import { Poster } from "../data.slint";
+import { PosterCard } from "poster_card.slint";
+
+// A horizontal shelf: heading plus a flickable strip of poster cards (§11).
+export component RowView inherits VerticalLayout {
+    in property <string> heading;
+    in property <[Poster]> items;
+    callback open(int);
+
+    spacing: Theme.space-3;
+
+    HorizontalLayout {
+        padding-left: Theme.safe-left + Theme.space-4;
+        padding-right: Theme.safe-right + Theme.space-4;
+
+        Text {
+            text: root.heading;
+            color: Theme.text-primary;
+            font-size: Theme.font-title;
+            font-weight: Theme.weight-semibold;
+        }
+    }
+
+    flick := Flickable {
+        height: 240px;
+        // Explicit, from the model: binding this to the inner layout's
+        // preferred-width collapses to the viewport before layout runs.
+        content-width: Theme.safe-left + Theme.safe-right + Theme.space-4 * 2
+            + root.items.length * 132px
+            + (root.items.length - 1) * Theme.space-3;
+        content-height: self.height;
+
+
+        cards := HorizontalLayout {
+            spacing: Theme.space-3;
+            padding-left: Theme.safe-left + Theme.space-4;
+            padding-right: Theme.safe-right + Theme.space-4;
+
+            for item[i] in root.items : PosterCard {
+                data: item;
+                clicked => { root.open(i); }
+            }
+        }
+    }
+}

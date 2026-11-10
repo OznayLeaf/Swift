@@ -27,5 +27,6 @@ pub fn runtime() -> &'static Runtime {
 pub fn start(ui: &MainWindow) {
     let weak = ui.as_weak();
     crate::engine::start(weak.clone());
-    crate::engine::start_insets(weak);
+    crate::engine::start_insets(weak.clone());
+    crate::catalog::start(ui);
 }

@@ -7,10 +7,12 @@ export component PageScaffold inherits Rectangle {
     background: Theme.bg;
 
     VerticalLayout {
-        padding-top: Theme.safe-top + Theme.space-3;
+        // Clear of the status bar with a little air above the large title, and
+        // clear of the tab bar below (main.slint adds the gesture-bar inset).
+        padding-top: Theme.safe-top + Theme.space-5;
         padding-left: Theme.safe-left + Theme.space-4;
         padding-right: Theme.safe-right + Theme.space-4;
-        padding-bottom: Theme.space-4;
+        padding-bottom: Theme.space-5;
         spacing: Theme.space-4;
 
         Text {
