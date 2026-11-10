@@ -1,0 +1,105 @@
+import { Theme } from "../theme.slint";
+
+// Simple line icon. Stroke only: the app uses monochrome line icons (§11).
+component Icon inherits Path {
+    in property <string> glyph;
+    in property <color> tint: Theme.text-secondary;
+    viewbox-width: 24;
+    viewbox-height: 24;
+    width: 24px;
+    height: 24px;
+    fill: transparent;
+    stroke: tint;
+    stroke-width: 1.6px;
+    commands: glyph;
+}
+
+export component TabItem inherits Rectangle {
+    in property <string> label;
+    in property <string> icon-commands;
+    in property <bool> active: false;
+    callback clicked;
+
+    background: transparent;
+    horizontal-stretch: 1;
+
+    VerticalLayout {
+        alignment: center;
+        spacing: 4px;
+        padding-top: 6px;
+        padding-bottom: 6px;
+
+        HorizontalLayout {
+            alignment: center;
+            Icon {
+                glyph: root.icon-commands;
+                tint: root.active ? Theme.accent : Theme.text-secondary;
+            }
+        }
+        Text {
+            text: root.label;
+            color: root.active ? Theme.accent : Theme.text-secondary;
+            font-size: 10px;
+            font-weight: root.active ? Theme.weight-semibold : Theme.weight-regular;
+            horizontal-alignment: center;
+            overflow: elide;
+        }
+    }
+
+    TouchArea {
+        clicked => { root.clicked(); }
+    }
+}
+
+// Solid bottom tab bar with the five destinations (§11 Navigation).
+export component TabBar inherits Rectangle {
+    in property <int> current: 0;
+    callback selected(int);
+
+    background: Theme.bg;
+    height: 56px;
+
+    // Hairline separator drawn as a solid 1px line (no blur, no translucency).
+    Rectangle {
+        y: 0;
+        height: 1px;
+        width: parent.width;
+        background: Theme.separator;
+    }
+
+    HorizontalLayout {
+        y: 1px;
+        height: parent.height - 1px;
+
+        TabItem {
+            label: "Movies";
+            icon-commands: "M3 5 h18 v14 h-18 z M9 9 l6 3 -6 3 z";
+            active: root.current == 0;
+            clicked => { root.selected(0); }
+        }
+        TabItem {
+            label: "TV Shows";
+            icon-commands: "M3 6 h18 v11 h-18 z M8 20 h8 M12 17 v3";
+            active: root.current == 1;
+            clicked => { root.selected(1); }
+        }
+        TabItem {
+            label: "Discover";
+            icon-commands: "M11 4 a7 7 0 1 0 0 14 a7 7 0 1 0 0 -14 z M16 16 l4 4";
+            active: root.current == 2;
+            clicked => { root.selected(2); }
+        }
+        TabItem {
+            label: "Watch Later";
+            icon-commands: "M7 4 h10 v16 l-5 -4 -5 4 z";
+            active: root.current == 3;
+            clicked => { root.selected(3); }
+        }
+        TabItem {
+            label: "Settings";
+            icon-commands: "M12 9 a3 3 0 1 0 0 6 a3 3 0 1 0 0 -6 z M12 3 v2.5 M12 18.5 v2.5 M3 12 h2.5 M18.5 12 h2.5 M5.6 5.6 l1.8 1.8 M16.6 16.6 l1.8 1.8 M18.4 5.6 l-1.8 1.8 M7.4 16.6 l-1.8 1.8";
+            active: root.current == 4;
+            clicked => { root.selected(4); }
+        }
+    }
+}

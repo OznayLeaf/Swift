@@ -1,0 +1,5 @@
+[toolchain]
+# This machine has no MSVC linker; the GNU host toolchain builds our host
+# build-scripts while cargo-ndk links the Android targets. See NOTES.md (D1).
+channel = "stable-x86_64-pc-windows-gnu"
+targets = ["aarch64-linux-android", "x86_64-linux-android"]

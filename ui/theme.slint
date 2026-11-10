@@ -1,0 +1,49 @@
+// Design tokens (architecture.md §11).
+// Solid surfaces only: no blur, no glass, no translucency. The single
+// permitted gradient is a backdrop image fading into the background colour.
+export global Theme {
+    in-out property <bool> dark: true;
+
+    // Colors
+    out property <color> bg: dark ? #0B0B0F : #FFFFFF;
+    out property <color> surface: dark ? #16161C : #F2F2F7;
+    out property <color> surface-elevated: dark ? #212129 : #FFFFFF;
+    out property <color> separator: dark ? #2C2C35 : #E3E3E8;
+    out property <color> text-primary: dark ? #F5F5F7 : #0B0B0F;
+    out property <color> text-secondary: dark ? #9A9AA5 : #6C6C74;
+    out property <color> accent: #0A84FF;
+    out property <color> destructive: #FF453A;
+
+    // Radii
+    out property <length> radius-card: 14px;
+    out property <length> radius-sheet: 22px;
+    out property <length> radius-button: 14px;
+    out property <length> radius-pill: 999px;
+
+    // Spacing scale
+    out property <length> space-1: 4px;
+    out property <length> space-2: 8px;
+    out property <length> space-3: 12px;
+    out property <length> space-4: 16px;
+    out property <length> space-5: 24px;
+    out property <length> space-6: 32px;
+
+    // Typography
+    out property <length> font-large-title: 34px;
+    out property <length> font-title: 22px;
+    out property <length> font-body: 16px;
+    out property <length> font-caption: 13px;
+    out property <int> weight-bold: 700;
+    out property <int> weight-semibold: 600;
+    out property <int> weight-regular: 400;
+
+    // Motion
+    out property <duration> motion-fast: 150ms;
+    out property <duration> motion-slow: 250ms;
+
+    // Safe-area insets, fed from Android window insets (§11).
+    in-out property <length> safe-top: 0px;
+    in-out property <length> safe-bottom: 0px;
+    in-out property <length> safe-left: 0px;
+    in-out property <length> safe-right: 0px;
+}

@@ -1,0 +1,74 @@
+import { Theme } from "../theme.slint";
+import { PageScaffold } from "../components/page_scaffold.slint";
+
+// Discover keeps a real text field in Phase 1 so the soft-keyboard, IME inset
+// and font-rendering checks from §11 can be exercised on device.
+export component DiscoverPage inherits PageScaffold {
+    title: "Discover";
+    in-out property <string> query;
+
+    VerticalLayout {
+        spacing: Theme.space-4;
+
+        Rectangle {
+            height: 44px;
+            border-radius: Theme.radius-card;
+            background: Theme.surface;
+
+            HorizontalLayout {
+                padding-left: Theme.space-3;
+                padding-right: Theme.space-3;
+                spacing: Theme.space-2;
+
+                Rectangle {
+                    width: 18px;
+
+                    Path {
+                        viewbox-width: 24;
+                        viewbox-height: 24;
+                        width: 18px;
+                        height: 18px;
+                        y: (parent.height - self.height) / 2;
+                        fill: transparent;
+                        stroke: Theme.text-secondary;
+                        stroke-width: 1.8px;
+                        commands: "M11 4 a7 7 0 1 0 0 14 a7 7 0 1 0 0 -14 z M16 16 l4 4";
+                    }
+                }
+
+                Rectangle {
+                    horizontal-stretch: 1;
+
+                    TextInput {
+                        text <=> root.query;
+                        color: Theme.text-primary;
+                        font-size: Theme.font-body;
+                        vertical-alignment: center;
+                        width: parent.width;
+                        height: parent.height;
+                    }
+
+                    if root.query == "": Text {
+                        text: "Search movies and shows";
+                        color: Theme.text-secondary;
+                        font-size: Theme.font-body;
+                        vertical-alignment: center;
+                        width: parent.width;
+                        height: parent.height;
+                    }
+                }
+            }
+        }
+
+        Text {
+            text: root.query == "" ? "Type to search. Results arrive with the catalog phase." : "Query: " + root.query;
+            color: Theme.text-secondary;
+            font-size: Theme.font-body;
+            wrap: word-wrap;
+        }
+
+        Rectangle {
+            vertical-stretch: 1;
+        }
+    }
+}

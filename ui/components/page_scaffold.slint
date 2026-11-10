@@ -1,0 +1,29 @@
+import { Theme } from "../theme.slint";
+
+// Shared page chrome: safe-area padding plus a large title (§11 typography).
+export component PageScaffold inherits Rectangle {
+    in property <string> title;
+
+    background: Theme.bg;
+
+    VerticalLayout {
+        padding-top: Theme.safe-top + Theme.space-3;
+        padding-left: Theme.safe-left + Theme.space-4;
+        padding-right: Theme.safe-right + Theme.space-4;
+        padding-bottom: Theme.space-4;
+        spacing: Theme.space-4;
+
+        Text {
+            text: root.title;
+            color: Theme.text-primary;
+            font-size: Theme.font-large-title;
+            font-weight: Theme.weight-bold;
+        }
+
+        Rectangle {
+            vertical-stretch: 1;
+
+            @children
+        }
+    }
+}

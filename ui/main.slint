@@ -1,0 +1,43 @@
+import { Theme } from "theme.slint";
+import { TabBar } from "components/tab_bar.slint";
+import { MoviesPage } from "pages/movies.slint";
+import { TvPage } from "pages/tv.slint";
+import { DiscoverPage } from "pages/discover.slint";
+import { WatchLaterPage } from "pages/watch_later.slint";
+import { SettingsPage } from "pages/settings.slint";
+
+export { Theme }
+
+export component MainWindow inherits Window {
+    title: "Swift";
+    background: Theme.bg;
+    preferred-width: 412px;
+    preferred-height: 892px;
+
+    in-out property <int> current-tab: 0;
+    in-out property <string> discover-query: "";
+    in-out property <string> engine-status: "Starting";
+    in-out property <string> engine-detail: "";
+
+    VerticalLayout {
+        padding-bottom: Theme.safe-bottom;
+
+        Rectangle {
+            vertical-stretch: 1;
+
+            if root.current-tab == 0: MoviesPage {}
+            if root.current-tab == 1: TvPage {}
+            if root.current-tab == 2: DiscoverPage { query <=> root.discover-query; }
+            if root.current-tab == 3: WatchLaterPage {}
+            if root.current-tab == 4: SettingsPage {
+                engine-status: root.engine-status;
+                engine-detail: root.engine-detail;
+            }
+        }
+
+        TabBar {
+            current: root.current-tab;
+            selected(tab) => { root.current-tab = tab; }
+        }
+    }
+}

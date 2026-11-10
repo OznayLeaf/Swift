@@ -1,0 +1,11 @@
+import { PageScaffold } from "../components/page_scaffold.slint";
+import { EmptyState } from "../components/empty_state.slint";
+
+export component WatchLaterPage inherits PageScaffold {
+    title: "Watch Later";
+
+    EmptyState {
+        title: "Nothing saved yet";
+        body: "Titles you save will wait here, available offline.";
+    }
+}

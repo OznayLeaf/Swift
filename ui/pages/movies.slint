@@ -1,0 +1,12 @@
+import { Theme } from "../theme.slint";
+import { PageScaffold } from "../components/page_scaffold.slint";
+import { EmptyState } from "../components/empty_state.slint";
+
+export component MoviesPage inherits PageScaffold {
+    title: "Movies";
+
+    EmptyState {
+        title: "No movies yet";
+        body: "The catalog arrives in the next phase. The engine warms up in the background meanwhile.";
+    }
+}

@@ -1,0 +1,49 @@
+import { Theme } from "../theme.slint";
+import { PageScaffold } from "../components/page_scaffold.slint";
+
+export component SettingsPage inherits PageScaffold {
+    title: "Settings";
+
+    in property <string> engine-status: "Starting";
+    in property <string> engine-detail: "";
+
+    VerticalLayout {
+        spacing: Theme.space-2;
+
+        Rectangle {
+            height: 64px;
+            border-radius: Theme.radius-card;
+            background: Theme.surface;
+
+            HorizontalLayout {
+                padding-left: Theme.space-4;
+                padding-right: Theme.space-4;
+
+                Text {
+                    text: "Engine";
+                    color: Theme.text-primary;
+                    font-size: Theme.font-body;
+                    vertical-alignment: center;
+                    horizontal-stretch: 1;
+                }
+                Text {
+                    text: root.engine-status + (root.engine-detail == "" ? "" : " · " + root.engine-detail);
+                    color: root.engine-status == "Ready" ? Theme.accent : Theme.text-secondary;
+                    font-size: Theme.font-caption;
+                    vertical-alignment: center;
+                }
+            }
+        }
+
+        Text {
+            text: "Personal, sideloaded APK. Catalog, content filter and playback controls arrive in later phases.";
+            color: Theme.text-secondary;
+            font-size: Theme.font-caption;
+            wrap: word-wrap;
+        }
+
+        Rectangle {
+            vertical-stretch: 1;
+        }
+    }
+}
