@@ -1,0 +1,362 @@
+//! Detail screen (architecture.md §11, Phase 3).
+//!
+//! One overlay over the tabs. It loads the TMDb detail (with the age
+//! certification from the appended release/rating block), the backdrop, the
+//! Watch Later state, and — for TV — the episode list of the selected season.
+
+use std::cell::RefCell;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::OnceLock;
+
+use slint::{ComponentHandle, Image, Model, ModelRc, SharedString, VecModel, Weak};
+
+use crate::models::MediaKind;
+use crate::tmdb::{self, Detail};
+use crate::{DetailData, EpisodeRow, MainWindow, SeasonChip};
+
+/// Mirrors the UI's open state so the Android back handler can answer without
+/// touching the event loop.
+static OPEN: AtomicBool = AtomicBool::new(false);
+static UI: OnceLock<Weak<MainWindow>> = OnceLock::new();
+
+#[derive(Default)]
+struct State {
+    detail: Option<Detail>,
+    season: u16,
+    saved: bool,
+}
+
+thread_local! {
+    static STATE: RefCell<State> = RefCell::new(State::default());
+}
+
+pub fn is_open() -> bool {
+    OPEN.load(Ordering::Relaxed)
+}
+
+/// Called from `MainActivity` on the system Back gesture. Returns true when the
+/// detail screen consumed it.
+pub fn handle_back() -> bool {
+    if !is_open() {
+        return false;
+    }
+    if let Some(ui) = UI.get() {
+        close(ui);
+    }
+    true
+}
+
+pub fn start(ui: &MainWindow) {
+    let _ = UI.set(ui.as_weak());
+    let weak = ui.as_weak();
+
+    ui.on_detail_close({
+        let weak = weak.clone();
+        move || close(&weak)
+    });
+    ui.on_detail_select_season({
+        let weak = weak.clone();
+        move |index| select_season(&weak, index)
+    });
+    ui.on_detail_toggle_saved({
+        let weak = weak.clone();
+        move || toggle_saved(&weak)
+    });
+    ui.on_detail_watch(|| {
+        // Playback lands in Phase 4; no fake player, just an honest note.
+        log::info!("watch tapped: streaming arrives in Phase 4");
+    });
+    ui.on_detail_episode_click(|| {
+        log::info!("episode tapped: playback arrives in Phase 4");
+    });
+}
+
+fn set_toast(ui: &Weak<MainWindow>, message: &str) {
+    let message: SharedString = message.into();
+    let _ = ui.upgrade_in_event_loop(move |ui| ui.set_detail_toast(message));
+}
+
+pub fn open(ui: &Weak<MainWindow>, id: u64, kind: MediaKind) {
+    let Some(client) = crate::services::client() else {
+        return;
+    };
+
+    OPEN.store(true, Ordering::Relaxed);
+    STATE.with(|state| *state.borrow_mut() = State::default());
+
+    let weak = ui.clone();
+    let _ = ui.upgrade_in_event_loop(move |ui| {
+        ui.set_detail_open(true);
+        ui.set_detail_loading(true);
+        ui.set_detail_error(SharedString::new());
+        ui.set_detail_seasons(ModelRc::new(VecModel::from(Vec::<SeasonChip>::new())));
+        ui.set_detail_episodes(ModelRc::new(VecModel::from(Vec::<EpisodeRow>::new())));
+        ui.set_detail_saved(false);
+        ui.set_detail_toast(SharedString::new());
+        ui.set_detail(DetailData {
+            id: id as i32,
+            kind: kind.code(),
+            ..Default::default()
+        });
+    });
+
+    crate::app::runtime().spawn(async move {
+        match client.detail(id, kind).await {
+            Ok(detail) => {
+                let ui_for_ui = weak.clone();
+                let _ = weak.upgrade_in_event_loop(move |ui| {
+                    apply_detail(&ui, detail);
+                });
+                let _ = ui_for_ui;
+            }
+            Err(error) => {
+                log::warn!("detail {id} failed: {error}");
+                let message: SharedString = error.user_message().into();
+                let _ = weak.upgrade_in_event_loop(move |ui| {
+                    ui.set_detail_loading(false);
+                    ui.set_detail_error(message);
+                });
+            }
+        }
+    });
+}
+
+fn apply_detail(ui: &MainWindow, detail: Detail) {
+    let saved = crate::storage::watch_later::store().contains(detail.id, detail.kind);
+    let seasons: Vec<SeasonChip> = detail
+        .seasons
+        .iter()
+        .map(|season| SeasonChip {
+            number: season.number as i32,
+            label: if season.name.is_empty() || season.name == format!("Season {}", season.number) {
+                format!("Season {}", season.number).into()
+            } else {
+                season.name.as_str().into()
+            },
+        })
+        .collect();
+    let first_season = detail.seasons.first().map(|season| season.number).unwrap_or(1);
+
+    ui.set_detail(detail_data(&detail, Image::default()));
+    ui.set_detail_saved(saved);
+    ui.set_detail_season(first_season as i32);
+    ui.set_detail_seasons(ModelRc::new(VecModel::from(seasons)));
+    ui.set_detail_episodes(ModelRc::new(VecModel::from(Vec::<EpisodeRow>::new())));
+    ui.set_detail_loading(false);
+    ui.set_detail_error(SharedString::new());
+
+    let kind = detail.kind;
+    STATE.with(|state| {
+        let mut state = state.borrow_mut();
+        state.detail = Some(detail.clone());
+        state.season = first_season;
+        state.saved = saved;
+    });
+
+    if let Some(path) = detail.backdrop_path.clone() {
+        load_backdrop(ui, kind, path);
+    }
+    if kind == MediaKind::Tv {
+        load_season(ui, first_season);
+    }
+}
+
+fn detail_data(detail: &Detail, backdrop: Image) -> DetailData {
+    let mut meta: Vec<String> = Vec::new();
+    if let Some(year) = detail.year {
+        meta.push(year.to_string());
+    }
+    if detail.rating > 0.0 {
+        meta.push(format!("{:.1}", detail.rating));
+    }
+    if let Some(runtime) = detail.runtime_min {
+        meta.push(format_duration(runtime));
+    }
+
+    DetailData {
+        id: detail.id as i32,
+        kind: detail.kind.code(),
+        title: detail.name.as_str().into(),
+        meta: meta.join(" \u{b7} ").into(),
+        certification: detail.certification.clone().unwrap_or_default().into(),
+        overview: detail.overview.as_str().into(),
+        genres: detail.genre_line().into(),
+        backdrop,
+    }
+}
+
+fn format_duration(minutes: u32) -> String {
+    let hours = minutes / 60;
+    let rest = minutes % 60;
+    if hours == 0 {
+        format!("{rest} min")
+    } else if rest == 0 {
+        format!("{hours} h")
+    } else {
+        format!("{hours} h {rest} min")
+    }
+}
+
+fn load_backdrop(ui: &MainWindow, kind: MediaKind, path: String) {
+    let Some(loader) = crate::services::loader() else {
+        return;
+    };
+    let weak = ui.as_weak();
+    let url = tmdb::image_url(tmdb::BACKDROP_SIZE, &path);
+    crate::app::runtime().spawn(async move {
+        match loader.load(&url, tmdb::BACKDROP_TARGET_WIDTH).await {
+            Ok(decoded) => {
+                let _ = weak.upgrade_in_event_loop(move |ui| {
+                    let image = decoded.to_slint_image();
+                    STATE.with(|state| {
+                        let state = state.borrow();
+                        let Some(detail) = state.detail.as_ref() else {
+                            return;
+                        };
+                        ui.set_detail(detail_data(detail, image));
+                    });
+                    let _ = kind;
+                });
+            }
+            Err(error) => log::debug!("detail backdrop failed: {error}"),
+        }
+    });
+}
+
+fn select_season(ui: &Weak<MainWindow>, index: i32) {
+    let season = STATE.with(|state| {
+        let state = state.borrow();
+        state
+            .detail
+            .as_ref()
+            .and_then(|detail| detail.seasons.get(index.max(0) as usize))
+            .map(|season| season.number)
+    });
+    let Some(season) = season else { return };
+    STATE.with(|state| state.borrow_mut().season = season);
+
+    let _ = ui.upgrade_in_event_loop(move |ui| {
+        ui.set_detail_season(season as i32);
+        ui.set_detail_episodes(ModelRc::new(VecModel::from(Vec::<EpisodeRow>::new())));
+    });
+    if let Some(ui) = ui.upgrade() {
+        load_season(&ui, season);
+    }
+}
+
+fn load_season(ui: &MainWindow, season: u16) {
+    let (Some(client), Some(loader)) = (crate::services::client(), crate::services::loader()) else {
+        return;
+    };
+    let Some(tv_id) = STATE.with(|state| state.borrow().detail.as_ref().map(|detail| detail.id))
+    else {
+        return;
+    };
+
+    let weak = ui.as_weak();
+    crate::app::runtime().spawn(async move {
+        match client.season(tv_id, season).await {
+            Ok(episodes) => {
+                let posters: Vec<(usize, String)> = episodes
+                    .iter()
+                    .enumerate()
+                    .filter_map(|(index, episode)| {
+                        episode.still_path.clone().map(|path| (index, path))
+                    })
+                    .collect();
+
+                // `EpisodeRow` holds an image, which is not `Send`: build the
+                // rows inside the event loop from plain episode data.
+                let _ = weak.upgrade_in_event_loop(move |ui| {
+                    let rows: Vec<EpisodeRow> = episodes
+                        .iter()
+                        .map(|episode| EpisodeRow {
+                            number: episode.number as i32,
+                            title: episode.name.as_str().into(),
+                            meta: episode_meta(episode).into(),
+                            still: Image::default(),
+                        })
+                        .collect();
+                    ui.set_detail_episodes(ModelRc::new(VecModel::from(rows)));
+                });
+
+                for (index, path) in posters {
+                    let url = tmdb::image_url("w300", &path);
+                    let weak = weak.clone();
+                    let loader = loader.clone();
+                    crate::app::runtime().spawn(async move {
+                        let Ok(decoded) = loader.load(&url, 300).await else {
+                            return;
+                        };
+                        let _ = weak.upgrade_in_event_loop(move |ui| {
+                            let image = decoded.to_slint_image();
+                            let model = ui.get_detail_episodes();
+                            // Only patch the row if it still exists (season may
+                            // have changed while the image was in flight).
+                            if let Some(model) =
+                                model.as_any().downcast_ref::<VecModel<EpisodeRow>>()
+                            {
+                                if let Some(mut row) = model.row_data(index) {
+                                    row.still = image;
+                                    model.set_row_data(index, row);
+                                }
+                            }
+                        });
+                    });
+                }
+            }
+            Err(error) => log::warn!("season {season} failed: {error}"),
+        }
+    });
+}
+
+fn episode_meta(episode: &tmdb::Episode) -> String {
+    let mut parts: Vec<String> = Vec::new();
+    if let Some(runtime) = episode.runtime {
+        parts.push(format!("{runtime} min"));
+    }
+    if let Some(date) = episode.air_date.as_deref() {
+        parts.push(date.to_string());
+    }
+    parts.join(" \u{b7} ")
+}
+
+fn close(ui: &Weak<MainWindow>) {
+    OPEN.store(false, Ordering::Relaxed);
+    STATE.with(|state| *state.borrow_mut() = State::default());
+    let _ = ui.upgrade_in_event_loop(|ui| {
+        ui.set_detail_open(false);
+        ui.set_detail_toast(SharedString::new());
+    });
+}
+
+fn toggle_saved(ui: &Weak<MainWindow>) {
+    let detail = STATE.with(|state| state.borrow().detail.clone());
+    let Some(detail) = detail else { return };
+
+    let title = detail.to_title();
+    let saved = crate::library::toggle(ui, &title);
+    STATE.with(|state| state.borrow_mut().saved = saved);
+    let _ = ui.upgrade_in_event_loop(move |ui| {
+        ui.set_detail_saved(saved);
+        ui.set_detail_toast(if saved {
+            "Saved to Watch Later".into()
+        } else {
+            "Removed from Watch Later".into()
+        });
+    });
+}
+
+/// Called by `MainActivity` for the system Back gesture. Returns 1 when the
+/// detail screen consumed the event, 0 when the activity should handle it.
+#[no_mangle]
+pub extern "system" fn Java_cc_swift_MainActivity_nativeHandleBack(
+    _env: jni::JNIEnv,
+    _this: jni::objects::JObject,
+) -> jni::sys::jboolean {
+    if handle_back() {
+        1
+    } else {
+        0
+    }
+}

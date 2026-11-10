@@ -1,11 +1,13 @@
 import { Theme } from "theme.slint";
-import { CatalogRow, HeroData } from "data.slint";
+import { CatalogRow, DetailData, EpisodeRow, HeroData, Poster, SeasonChip } from "data.slint";
 import { TabBar } from "components/tab_bar.slint";
 import { MoviesPage } from "pages/movies.slint";
 import { TvPage } from "pages/tv.slint";
 import { DiscoverPage } from "pages/discover.slint";
 import { WatchLaterPage } from "pages/watch_later.slint";
 import { SettingsPage } from "pages/settings.slint";
+import { DetailPage } from "detail.slint";
+import { PillButton } from "components/button.slint";
 
 export { Theme }
 
@@ -31,9 +33,36 @@ export component MainWindow inherits Window {
     in-out property <bool> tv-loading: true;
     in-out property <string> tv-error: "";
 
+    // Watch Later, filled by src/library.rs.
+    in-out property <[[Poster]]> watch-later-rows;
+    in-out property <bool> watch-later-empty: true;
+    in-out property <bool> watch-later-undo-visible: false;
+    in-out property <string> watch-later-undo-label: "";
+
+    // Detail overlay, filled by src/detail.rs.
+    in-out property <bool> detail-open: false;
+    in-out property <DetailData> detail;
+    in-out property <bool> detail-loading: false;
+    in-out property <string> detail-error: "";
+    in-out property <bool> detail-saved: false;
+    in-out property <[SeasonChip]> detail-seasons;
+    in-out property <int> detail-season: 1;
+    in-out property <[EpisodeRow]> detail-episodes;
+    in-out property <string> detail-toast: "";
+
     callback movies-retry;
     callback tv-retry;
-    callback open-title(int, int);
+    // kind (0 movie / 1 TV), row, card — the page has to identify itself,
+    // because both catalogs have rows at the same indices.
+    callback open-title(int, int, int);
+    callback watch-later-open(int, int);
+    callback watch-later-remove(int, int);
+    callback watch-later-undo;
+    callback detail-close;
+    callback detail-watch;
+    callback detail-toggle-saved;
+    callback detail-select-season(int);
+    callback detail-episode-click;
 
     VerticalLayout {
         // Keep the tab bar clear of the gesture bar, with a little breathing
@@ -49,7 +78,7 @@ export component MainWindow inherits Window {
                 loading: root.movies-loading;
                 error: root.movies-error;
                 retry => { root.movies-retry(); }
-                open(row, card) => { root.open-title(row, card); }
+                open(row, card) => { root.open-title(0, row, card); }
             }
             if root.current-tab == 1: TvPage {
                 rows: root.tv-rows;
@@ -57,10 +86,18 @@ export component MainWindow inherits Window {
                 loading: root.tv-loading;
                 error: root.tv-error;
                 retry => { root.tv-retry(); }
-                open(row, card) => { root.open-title(row, card); }
+                open(row, card) => { root.open-title(1, row, card); }
             }
             if root.current-tab == 2: DiscoverPage { query <=> root.discover-query; }
-            if root.current-tab == 3: WatchLaterPage {}
+            if root.current-tab == 3: WatchLaterPage {
+                rows: root.watch-later-rows;
+                empty: root.watch-later-empty;
+                undo-visible: root.watch-later-undo-visible;
+                undo-label: root.watch-later-undo-label;
+                open(row, col) => { root.watch-later-open(row, col); }
+                remove(id, kind) => { root.watch-later-remove(id, kind); }
+                undo => { root.watch-later-undo(); }
+            }
             if root.current-tab == 4: SettingsPage {
                 engine-status: root.engine-status;
                 engine-detail: root.engine-detail;
@@ -71,5 +108,66 @@ export component MainWindow inherits Window {
             current: root.current-tab;
             selected(tab) => { root.current-tab = tab; }
         }
+    }
+
+    // Undo toast for Watch Later removal (§11): above the tab bar, solid.
+    if root.watch-later-undo-visible : Rectangle {
+        x: Theme.safe-left + Theme.space-4;
+        // Sits fully above the tab bar: bar (56) + gap (12) + toast (52).
+        y: parent.height - Theme.safe-bottom - 152px;
+        width: parent.width - Theme.safe-left - Theme.safe-right - Theme.space-4 * 2;
+        height: 52px;
+        border-radius: Theme.radius-card;
+        background: Theme.surface-elevated;
+
+        HorizontalLayout {
+            spacing: Theme.space-3;
+            padding-left: Theme.space-4;
+            padding-right: Theme.space-2;
+
+            Text {
+                text: root.watch-later-undo-label;
+                color: Theme.text-primary;
+                font-size: Theme.font-caption;
+                vertical-alignment: center;
+                horizontal-stretch: 1;
+                overflow: elide;
+            }
+
+            PillButton {
+                label: "Undo";
+                primary: false;
+                width: 84px;
+                clicked => { root.watch-later-undo(); }
+            }
+        }
+
+        Timer {
+            interval: 4s;
+            running: root.watch-later-undo-visible;
+            triggered => { root.watch-later-undo-visible = false; }
+        }
+    }
+
+    if root.detail-open : DetailPage {
+        x: 0;
+        y: 0;
+        width: 100%;
+        height: 100%;
+
+        detail: root.detail;
+        loading: root.detail-loading;
+        error: root.detail-error;
+        saved: root.detail-saved;
+        seasons: root.detail-seasons;
+        season: root.detail-season;
+        episodes: root.detail-episodes;
+        toast: root.detail-toast;
+
+        close => { root.detail-close(); }
+        watch => { root.detail-watch(); }
+        toggle-saved => { root.detail-toggle-saved(); }
+        select-season(index) => { root.detail-select-season(index); }
+        episode-click => { root.detail-episode-click(); }
     }
 }

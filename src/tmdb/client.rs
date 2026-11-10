@@ -11,7 +11,7 @@ use std::time::{Duration, Instant};
 
 use serde::Deserialize;
 
-use super::cache::{DiskCache, LIST_TTL};
+use super::cache::{DiskCache, DETAIL_TTL, LIST_TTL};
 use crate::models::{MediaKind, Title};
 
 pub const API_BASE: &str = "https://api.themoviedb.org/3";
@@ -227,18 +227,44 @@ impl Client {
             }
         }
 
+        let mut params: Vec<(&str, &str)> = vec![("include_adult", "false")];
+        for (name, value) in &request.params {
+            params.push((name.as_str(), value.as_str()));
+        }
+        let body = self
+            .fetch_body(&request.path, &params, &key, LIST_TTL)
+            .await?;
+        let titles = parse_list(&body, request.kind)?;
+        self.remember(&key, &titles);
+        Ok(titles)
+    }
+
+    /// GET with caching and retry; returns the raw body so both list and detail
+    /// shapes share one code path.
+    async fn fetch_body(
+        &self,
+        path: &str,
+        params: &[(&str, &str)],
+        cache_key: &str,
+        ttl: Duration,
+    ) -> Result<String, Error> {
+        if let Some(body) = self.cache.read_fresh(cache_key, ttl) {
+            return Ok(body);
+        }
+
         let mut attempt = 0u32;
         loop {
             attempt += 1;
-            let mut query: Vec<(String, String)> = vec![
-                ("include_adult".into(), "false".into()),
-                ("language".into(), "en-US".into()),
-            ];
-            query.extend(request.params.iter().cloned());
+            let mut query: Vec<(String, String)> = vec![("language".into(), "en-US".into())];
+            query.extend(
+                params
+                    .iter()
+                    .map(|(name, value)| (name.to_string(), value.to_string())),
+            );
 
             let response = self
                 .http
-                .get(format!("{API_BASE}/{}", request.path))
+                .get(format!("{API_BASE}/{path}"))
                 .bearer_auth(&self.token)
                 .query(&query)
                 .send()
@@ -247,10 +273,8 @@ impl Client {
             match response {
                 Ok(response) if response.status().is_success() => {
                     let body = response.text().await?;
-                    let titles = parse_list(&body, request.kind)?;
-                    self.cache.write(&key, &body);
-                    self.remember(&key, &titles);
-                    return Ok(titles);
+                    self.cache.write(cache_key, &body);
+                    return Ok(body);
                 }
                 Ok(response) => {
                     let status = response.status().as_u16();
@@ -258,18 +282,45 @@ impl Client {
                     if !retryable || attempt >= 3 {
                         return Err(Error::Status(status));
                     }
-                    log::warn!("TMDb {} returned {status}; retrying", request.path);
+                    log::warn!("TMDb {path} returned {status}; retrying");
                     tokio::time::sleep(Duration::from_millis(400 * attempt as u64)).await;
                 }
                 Err(error) => {
                     if attempt >= 3 {
                         return Err(Error::Network(error));
                     }
-                    log::warn!("TMDb {} failed: {error}; retrying", request.path);
+                    log::warn!("TMDb {path} failed: {error}; retrying");
                     tokio::time::sleep(Duration::from_millis(400 * attempt as u64)).await;
                 }
             }
         }
+    }
+
+    /// Movie or TV detail, with the age certification from the appended
+    /// `release_dates` / `content_ratings` block.
+    pub async fn detail(&self, id: u64, kind: MediaKind) -> Result<Detail, Error> {
+        let (path, append) = match kind {
+            MediaKind::Movie => (format!("movie/{id}"), "release_dates"),
+            MediaKind::Tv => (format!("tv/{id}"), "content_ratings"),
+        };
+        let cache_key = DiskCache::key(&format!("detail:{}:{id}", kind.label()));
+        let body = self
+            .fetch_body(&path, &[("append_to_response", append)], &cache_key, DETAIL_TTL)
+            .await?;
+        parse_detail(&body, kind, id)
+    }
+
+    pub async fn season(&self, tv_id: u64, season: u16) -> Result<Vec<Episode>, Error> {
+        let cache_key = DiskCache::key(&format!("season:{tv_id}:{season}"));
+        let body = self
+            .fetch_body(
+                &format!("tv/{tv_id}/season/{season}"),
+                &[],
+                &cache_key,
+                DETAIL_TTL,
+            )
+            .await?;
+        parse_season(&body)
     }
 
     fn remember(&self, key: &str, titles: &[Title]) {
@@ -277,6 +328,262 @@ impl Client {
             mem.insert(key.to_string(), (Instant::now(), titles.to_vec()));
         }
     }
+}
+
+// ---------------------------------------------------------------- details ---
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct Detail {
+    pub id: u64,
+    pub kind: MediaKind,
+    pub name: String,
+    pub year: Option<u16>,
+    pub overview: String,
+    pub poster_path: Option<String>,
+    pub backdrop_path: Option<String>,
+    pub rating: f32,
+    pub certification: Option<String>,
+    pub genres: Vec<String>,
+    pub runtime_min: Option<u32>,
+    pub seasons: Vec<Season>,
+}
+
+impl Detail {
+    pub fn to_title(&self) -> Title {
+        Title {
+            id: self.id,
+            kind: self.kind,
+            name: self.name.clone(),
+            year: self.year,
+            overview: self.overview.clone(),
+            poster_path: self.poster_path.clone(),
+            backdrop_path: self.backdrop_path.clone(),
+            rating: self.rating,
+            certification: self.certification.clone(),
+        }
+    }
+
+    pub fn genre_line(&self) -> String {
+        self.genres.join(" \u{b7} ")
+    }
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct Season {
+    pub number: u16,
+    pub name: String,
+    pub episodes: u16,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct Episode {
+    pub number: u16,
+    pub name: String,
+    pub overview: String,
+    pub still_path: Option<String>,
+    pub runtime: Option<u32>,
+    pub air_date: Option<String>,
+}
+
+#[derive(Debug, Deserialize)]
+struct RawGenre {
+    #[serde(default)]
+    name: String,
+}
+
+#[derive(Debug, Deserialize)]
+struct RawSeason {
+    #[serde(default)]
+    season_number: u16,
+    #[serde(default)]
+    name: String,
+    #[serde(default)]
+    episode_count: u16,
+}
+
+#[derive(Debug, Deserialize, Default)]
+struct ReleaseDates {
+    #[serde(default)]
+    results: Vec<ReleaseCountry>,
+}
+
+#[derive(Debug, Deserialize)]
+struct ReleaseCountry {
+    #[serde(default, rename = "iso_3166_1")]
+    country: String,
+    #[serde(default, rename = "release_dates")]
+    dates: Vec<ReleaseEntry>,
+}
+
+#[derive(Debug, Deserialize)]
+struct ReleaseEntry {
+    #[serde(default)]
+    certification: String,
+    #[serde(default, rename = "type")]
+    kind: u8,
+}
+
+#[derive(Debug, Deserialize, Default)]
+struct ContentRatings {
+    #[serde(default)]
+    results: Vec<RatingEntry>,
+}
+
+#[derive(Debug, Deserialize)]
+struct RatingEntry {
+    #[serde(default, rename = "iso_3166_1")]
+    country: String,
+    #[serde(default)]
+    rating: String,
+}
+
+#[derive(Debug, Deserialize)]
+struct RawDetail {
+    #[serde(default)]
+    title: Option<String>,
+    #[serde(default)]
+    name: Option<String>,
+    #[serde(default)]
+    overview: String,
+    #[serde(default)]
+    poster_path: Option<String>,
+    #[serde(default)]
+    backdrop_path: Option<String>,
+    #[serde(default)]
+    vote_average: f32,
+    #[serde(default)]
+    runtime: Option<u32>,
+    #[serde(default)]
+    episode_run_time: Vec<u32>,
+    #[serde(default)]
+    genres: Vec<RawGenre>,
+    #[serde(default)]
+    release_date: Option<String>,
+    #[serde(default)]
+    first_air_date: Option<String>,
+    #[serde(default)]
+    seasons: Vec<RawSeason>,
+    #[serde(default)]
+    release_dates: Option<ReleaseDates>,
+    #[serde(default)]
+    content_ratings: Option<ContentRatings>,
+}
+
+fn year_of(date: Option<&str>) -> Option<u16> {
+    date?.split('-').next()?.parse::<u16>().ok().filter(|y| *y > 1880)
+}
+
+/// US theatrical first, then any US entry, then any country at all. The filter
+/// fails closed later, so an unknown rating is a real answer.
+fn movie_certification(dates: &ReleaseDates) -> Option<String> {
+    let mut best: Option<(u8, String)> = None;
+    for country in &dates.results {
+        for entry in &country.dates {
+            if entry.certification.trim().is_empty() {
+                continue;
+            }
+            let rank = match (country.country.as_str(), entry.kind) {
+                ("US", 3) => 0,
+                ("US", 2) => 1,
+                ("US", _) => 2,
+                (_, _) => 3,
+            };
+            if best.as_ref().map(|(current, _)| rank < *current).unwrap_or(true) {
+                best = Some((rank, entry.certification.trim().to_string()));
+            }
+        }
+    }
+    best.map(|(_, certification)| certification)
+}
+
+fn tv_certification(ratings: &ContentRatings) -> Option<String> {
+    let pick = |country: &str| {
+        ratings
+            .results
+            .iter()
+            .find(|entry| entry.country == country && !entry.rating.trim().is_empty())
+            .map(|entry| entry.rating.trim().to_string())
+    };
+    pick("US").or_else(|| {
+        ratings
+            .results
+            .iter()
+            .find(|entry| !entry.rating.trim().is_empty())
+            .map(|entry| entry.rating.trim().to_string())
+    })
+}
+
+fn parse_detail(body: &str, kind: MediaKind, id: u64) -> Result<Detail, Error> {
+    let raw: RawDetail = serde_json::from_str(body)?;
+    let certification = match kind {
+        MediaKind::Movie => raw.release_dates.as_ref().and_then(movie_certification),
+        MediaKind::Tv => raw.content_ratings.as_ref().and_then(tv_certification),
+    };
+    Ok(Detail {
+        id,
+        kind,
+        name: raw
+            .title
+            .or(raw.name)
+            .unwrap_or_else(|| "Untitled".to_string()),
+        year: year_of(raw.release_date.as_deref().or(raw.first_air_date.as_deref())),
+        overview: raw.overview,
+        poster_path: raw.poster_path,
+        backdrop_path: raw.backdrop_path,
+        rating: raw.vote_average,
+        certification,
+        genres: raw.genres.into_iter().map(|genre| genre.name).collect(),
+        runtime_min: raw.runtime.or_else(|| raw.episode_run_time.first().copied()),
+        seasons: raw
+            .seasons
+            .into_iter()
+            // Season 0 is "Specials"; it is not part of the normal flow (§11).
+            .filter(|season| season.season_number > 0)
+            .map(|season| Season {
+                number: season.season_number,
+                name: season.name,
+                episodes: season.episode_count,
+            })
+            .collect(),
+    })
+}
+
+#[derive(Debug, Deserialize)]
+struct RawSeasonDetail {
+    #[serde(default)]
+    episodes: Vec<RawEpisode>,
+}
+
+#[derive(Debug, Deserialize)]
+struct RawEpisode {
+    #[serde(default)]
+    episode_number: u16,
+    #[serde(default)]
+    name: String,
+    #[serde(default)]
+    overview: String,
+    #[serde(default)]
+    still_path: Option<String>,
+    #[serde(default)]
+    runtime: Option<u32>,
+    #[serde(default)]
+    air_date: Option<String>,
+}
+
+fn parse_season(body: &str) -> Result<Vec<Episode>, Error> {
+    let raw: RawSeasonDetail = serde_json::from_str(body)?;
+    Ok(raw
+        .episodes
+        .into_iter()
+        .map(|episode| Episode {
+            number: episode.episode_number,
+            name: episode.name,
+            overview: episode.overview,
+            still_path: episode.still_path,
+            runtime: episode.runtime,
+            air_date: episode.air_date,
+        })
+        .collect())
 }
 
 #[cfg(test)]

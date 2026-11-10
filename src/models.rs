@@ -7,10 +7,20 @@
 
 use serde::Deserialize;
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "lowercase")]
 pub enum MediaKind {
     Movie,
     Tv,
+}
+
+impl MediaKind {
+    pub fn from_code(code: i32) -> Self {
+        match code {
+            1 => MediaKind::Tv,
+            _ => MediaKind::Movie,
+        }
+    }
 }
 
 impl MediaKind {

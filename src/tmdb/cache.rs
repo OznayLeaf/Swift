@@ -7,8 +7,9 @@
 use std::path::{Path, PathBuf};
 use std::time::{Duration, SystemTime};
 
-/// Lists change slowly enough for this; details use a longer TTL in Phase 3.
+/// Lists change slowly enough for this; details get a longer TTL (§7).
 pub const LIST_TTL: Duration = Duration::from_secs(30 * 60);
+pub const DETAIL_TTL: Duration = Duration::from_secs(24 * 60 * 60);
 
 #[derive(Debug, Clone)]
 pub struct DiskCache {

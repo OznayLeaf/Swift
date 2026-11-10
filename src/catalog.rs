@@ -215,8 +215,6 @@ fn poster_of(title: &Title, image: Image) -> Poster {
 
 // ------------------------------------------------------------------ wiring ---
 
-static CLIENT: OnceLock<Arc<Client>> = OnceLock::new();
-static LOADER: OnceLock<Arc<Loader>> = OnceLock::new();
 static POSTER_PERMITS: OnceLock<Arc<Semaphore>> = OnceLock::new();
 
 fn permits() -> &'static Arc<Semaphore> {
@@ -224,26 +222,26 @@ fn permits() -> &'static Arc<Semaphore> {
 }
 
 pub fn start(ui: &MainWindow) {
-    let client = match Client::new(
-        tmdb::DEFAULT_TMDB_TOKEN.to_string(),
-        crate::paths::catalog_cache(),
-    ) {
-        Ok(client) => Arc::new(client),
-        Err(error) => {
-            log::error!("could not build the TMDb client: {error}");
-            return;
-        }
-    };
-    let loader = Arc::new(Loader::new(
-        client.http().clone(),
-        crate::paths::image_cache(),
-    ));
-    let _ = CLIENT.set(client);
-    let _ = LOADER.set(loader);
+    crate::services::init();
 
     for kind in [MediaKind::Movie, MediaKind::Tv] {
         spawn_page(ui.as_weak(), kind);
     }
+
+    // A card tap opens the detail screen (Phase 3).
+    let weak = ui.as_weak();
+    ui.on_open_title(move |kind, row, card| {
+        let kind = MediaKind::from_code(kind);
+        let target = PAGES.with(|pages| {
+            let pages = pages.borrow();
+            let slot = pages.page(kind).slot(row as usize)?;
+            let title = slot.titles.get(card as usize)?;
+            Some((title.id, title.kind))
+        });
+        if let Some((id, kind)) = target {
+            crate::detail::open(&weak, id, kind);
+        }
+    });
 
     let weak = ui.as_weak();
     ui.on_movies_retry({
@@ -264,7 +262,7 @@ pub fn start(ui: &MainWindow) {
 }
 
 fn spawn_page(ui: Weak<MainWindow>, kind: MediaKind) {
-    let (Some(client), Some(loader)) = (CLIENT.get().cloned(), LOADER.get().cloned()) else {
+    let (Some(client), Some(loader)) = (crate::services::client(), crate::services::loader()) else {
         log::warn!("catalog asked to load before the client was ready");
         return;
     };

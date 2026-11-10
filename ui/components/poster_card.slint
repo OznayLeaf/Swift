@@ -6,10 +6,16 @@ import { Poster } from "../data.slint";
 export component PosterCard inherits Rectangle {
     in property <Poster> data;
     callback clicked;
+    // Press and hold, used by Watch Later to remove a title (§11).
+    callback long-pressed;
 
     width: 132px;
     height: 240px;
     background: transparent;
+
+    // A long press must not also count as a tap.
+    property <bool> long-fired: false;
+    property <bool> touching: touch.pressed;
 
     VerticalLayout {
         spacing: 6px;
@@ -45,7 +51,24 @@ export component PosterCard inherits Rectangle {
     }
 
     touch := TouchArea {
-        clicked => { root.clicked(); }
+        clicked => { if (!root.long-fired) { root.clicked(); } }
+    }
+
+    changed touching => {
+        if (root.touching) {
+            root.long-fired = false;
+        }
+    }
+
+    hold := Timer {
+        interval: 500ms;
+        running: root.touching;
+        triggered => {
+            if (!root.long-fired) {
+                root.long-fired = true;
+                root.long-pressed();
+            }
+        }
     }
 
     states [

@@ -5,6 +5,7 @@ import android.content.Intent
 import android.os.Build
 import android.os.Bundle
 import android.util.Log
+import android.view.KeyEvent
 import android.view.WindowInsets
 
 /**
@@ -41,6 +42,25 @@ class MainActivity : NativeActivity() {
     override fun onResume() {
         super.onResume()
         publishMetricsInsets()
+    }
+
+    /**
+     * The system Back button/gesture belongs to the app while an overlay (the
+     * detail screen) is open; Rust decides and reports whether it consumed it.
+     */
+    override fun onKeyUp(keyCode: Int, event: KeyEvent?): Boolean {
+        if (keyCode == KeyEvent.KEYCODE_BACK && nativeHandleBack()) {
+            return true
+        }
+        return super.onKeyUp(keyCode, event)
+    }
+
+    @Suppress("DEPRECATION")
+    override fun onBackPressed() {
+        // Gesture navigation routes Back here on this API level.
+        if (!nativeHandleBack()) {
+            super.onBackPressed()
+        }
     }
 
     override fun onDestroy() {
@@ -118,6 +138,9 @@ class MainActivity : NativeActivity() {
 
     /** Implemented in Rust (src/paths.rs); private app directories. */
     private external fun nativeSetPaths(filesDir: String, cacheDir: String)
+
+    /** Implemented in Rust (src/detail.rs); true when an overlay closed. */
+    private external fun nativeHandleBack(): Boolean
 
     companion object {
         private const val TAG = "Swift"

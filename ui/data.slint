@@ -15,6 +15,33 @@ export struct CatalogRow {
     items: [Poster],
 }
 
+export struct SeasonChip {
+    number: int,
+    label: string,
+}
+
+export struct EpisodeRow {
+    number: int,
+    title: string,
+    meta: string,
+    still: image,
+}
+
+// Everything the detail screen shows at once, so one property update redraws
+// the whole header instead of eight separate ones.
+export struct DetailData {
+    id: int,
+    kind: int,
+    title: string,
+    // "2008 · 8.6 · 59 min"
+    meta: string,
+    // "TV-MA", "R", … empty when TMDb has no rating on file.
+    certification: string,
+    overview: string,
+    genres: string,
+    backdrop: image,
+}
+
 export struct HeroData {
     id: int,
     kind: int,

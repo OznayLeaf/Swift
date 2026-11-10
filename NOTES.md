@@ -34,6 +34,12 @@ kept current; the findings sections record what was measured, not assumed.
 - **D9** — The engine's public port is a **token gate in front of** CinePro's internal port (chosen by Node itself). CinePro is told `publicUrl = http://127.0.0.1:<gate>`, so every proxy URL it generates points at the gate.
 - **D10** — The TMDb **v3** key the engine needs is derived from the v4 token's `aud` claim (§7 permits a second constant). Verified: `GET /3/movie/550?api_key=<aud>` returns HTTP 200.
 - **D11** — Engine memory: `NODE_OPTIONS=--max-old-space-size-percentage=35` rather than an absolute cap, because device RAM varies widely (EMBEDDING.md recommendation).
+- **D21** — **The detail screen is an in-window overlay**, not a second Activity: one `DetailPage` above the tab bar, so navigation state, the engine and the image cache stay in one place. The Android Back button/gesture is routed to Rust over JNI (`nativeHandleBack`); Rust answers from an atomic `OPEN` flag and closes the overlay from the event loop. `MainActivity` overrides both `onKeyUp` and the deprecated `onBackPressed`, because gesture navigation takes the latter path.
+- **D22** — **Certifications come from the appended blocks** (`release_dates` for movies, `content_ratings` for TV) in one request instead of a second call. Ranking: US theatrical > US digital/physical > any US entry > any country, and TV uses the US rating first. When TMDb has nothing, `certification` is `None` — the Phase 6 filter treats that as "unknown" and fails closed.
+- **D23** — **Storage is one JSON file per concern, versioned and atomically replaced.** `watch_later.json` = `{version, items:[{id, kind, name, year, poster_path, rating, added_at}]}`; entries carry just enough to render the grid offline. Mutations keep the file in memory and flush on a 400 ms debounce (one timer per burst). A corrupt file is logged and ignored rather than crashing the app.
+- **D24** — **Season 0 (Specials) is hidden.** It is not part of the normal watch flow and would sit in front of Season 1.
+- **D25** — **Long-press removal** is a 500 ms `Timer` inside `PosterCard`, with a flag that suppresses the following click so a hold never opens the detail. The Undo toast lives in `main.slint`, not on the page: the page's layout slot ends at the tab bar, so a page-level toast would be drawn underneath it.
+- **D26** — **No progress bars or playback in Phase 3.** Episode rows show title, still, runtime and air date; the progress bar needs real progress data (Phase 5). The Watch button exists, logs the intent, and never fakes a player.
 - **D13** — **Three cache layers, cached-first rendering.** `tmdb::Client` keeps a memory map (30 min TTL), a disk copy of every raw response under `cache/tmdb/<hash>.json` (also 30 min TTL), and falls back to *any* age when the network fails. A page paints the disk copy first, then refreshes every row in parallel and republishes as answers arrive (§12 wants the first frame fast, §14 wants offline survival).
 - **D14** — **TLS uses bundled Mozilla roots**, not the platform verifier. `reqwest` 0.13 defaults to `rustls-platform-verifier`, which on Android panics ("Expect rustls-platform-verifier to be initialized") unless a JVM context is handed to it — extra Kotlin glue and a second `jni` version. Instead the client is built with `use_preconfigured_tls(rustls::ClientConfig)` over `webpki_roots`. Only TMDb and its image CDN are reached from Rust; ExoPlayer does its own TLS in Phase 4.
 - **D15** — **Images: disk cache of encoded bytes, decode off-thread, Slint image built on the UI thread.** `slint::Image` is `!Send`, so the worker returns raw RGBA and the event-loop closure wraps it. No decoded cache in Rust: the Slint models own each poster, so a second copy would only double memory.
@@ -228,6 +234,32 @@ Confirmed TMDb endpoints against the live API before writing the client: `trendi
 - To reference an element's own properties from a child (`Timer`, `debug()`), give the element an id first.
 - Nested Flickables are fine: a vertical page Flickable and horizontal shelves coexist; the drag has to start on the cards, not on the heading.
 
+## Phase 3 device results (same emulator)
+
+Detail data verified against the live API first: `movie/550?append_to_response=release_dates` (runtime 139, US certification "R"), `tv/1396?append_to_response=content_ratings` (6 seasons, US "TV-MA"), `tv/1396/season/1` (episodes with `still_path`, `runtime`, `air_date`).
+
+| Check | Result |
+|---|---|
+| Movie detail | Backdrop fading into the background, title, **R** badge, "2026 · 6.5 · 1 h 33 min", genres, description, exactly two buttons |
+| TV detail | Same header plus season chips and an episode list with still, number, title, runtime and air date |
+| Season switching | Pass — tapping Season 2 replaces the list and reloads stills |
+| Stills | Load for episodes that have them (MobLand); a talk show with 6 stills across 189 episodes shows placeholders, which is real data |
+| Watch Later save | Button flips to "Saved", toast confirms, grid shows the poster |
+| Persistence | Force-stop + relaunch → `watch_later.json` reloaded, grid still populated |
+| Long-press removal | 900 ms hold removes the title, grid empties, toast offers **Undo** |
+| Undo | Restores at the original index (`restoring Model Citizen at 0`), file rewritten |
+| System Back | Closes the overlay and returns to the tab it came from (still inside the app) |
+| Back chevron | Closes the overlay |
+| Open from Watch Later | Tapping a saved poster opens its detail with the Saved state correct |
+
+**Bug caught on device:** a TV card opened the *movie* at the same row/card index. The catalog callback only carried `(row, card)`, so resolution always searched the Movies page first. `open-title` now takes the page kind from the page that raised it.
+
+**Slint findings from this phase:**
+- `changed some-element.property => { … }` does not parse: bind a local alias property (`property <bool> touching: touch.pressed;`) and watch that.
+- A `Timer` cannot assign an `in` property; toast/undo flags have to be `in-out`.
+- `Text.preferred-width` does work for sizing a pill around its label (`width: chip-text.preferred-width + 28px`).
+- Slint models and `Image` are `!Send`: plain data crosses threads, models and images are built inside `upgrade_in_event_loop`.
+
 ## Open items / limitations for later phases
 
 - Health endpoint reports 12 of 14 providers (two are disabled by default in CinePro).
@@ -235,6 +267,9 @@ Confirmed TMDb endpoints against the live API before writing the client: `trendi
 - UI memory grows with every poster kept in the models (14 × 5 rows × 2 pages). A viewport-based release, or loading only visible cards, is Phase 6 performance work.
 - Hero and card taps are wired to `open-title` but intentionally do nothing until the detail screen exists (Phase 3).
 - Pull-to-refresh is not implemented (D20).
+- Episode progress bars wait for real progress (Phase 5, D26).
+- `Watch` and episode taps log only; playback lands in Phase 4.
+- Watch Later is a grid of saved titles; "swipe to remove" (§11 offers long-press **or** swipe) is covered by long-press.
 - `dumpsys gfxinfo` cannot see Slint frames; use `dumpsys SurfaceFlinger --latency <layer>` for Slint performance work.
 - Framework 1.1.22 has no `platform=native`, so all playback goes through the loopback proxy (Phase 4 proxy acceptance tests will exercise it).
 - Only one HLS provider returned a source for TMDb 550 during the spike; source quality varies per provider and per day, not per app bug.

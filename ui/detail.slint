@@ -1,0 +1,323 @@
+import { Theme } from "theme.slint";
+import { DetailData, EpisodeRow, SeasonChip } from "data.slint";
+import { PillButton } from "components/button.slint";
+
+// Full-screen detail overlay (architecture.md §11).
+// Exactly two actions: Watch and Watch Later.
+export component DetailPage inherits Rectangle {
+    in property <DetailData> detail;
+    in property <bool> loading: true;
+    in property <string> error;
+    in property <bool> saved: false;
+    in property <[SeasonChip]> seasons;
+    in property <int> season: 1;
+    in property <[EpisodeRow]> episodes;
+    in-out property <string> toast;
+
+    callback close;
+    callback watch;
+    callback toggle-saved;
+    callback select-season(int);
+    callback episode-click;
+
+    background: Theme.bg;
+
+    Flickable {
+        content-width: self.width;
+        content-height: content.preferred-height;
+
+        content := VerticalLayout {
+            spacing: Theme.space-4;
+
+            // Backdrop with the one permitted gradient: art fading into bg.
+            Rectangle {
+                height: 300px;
+                clip: true;
+                background: Theme.surface;
+
+                Image {
+                    source: root.detail.backdrop;
+                    width: 100%;
+                    height: 100%;
+                    image-fit: cover;
+                }
+
+                Rectangle {
+                    width: 100%;
+                    height: 100%;
+                    background: @linear-gradient(180deg, transparent 20%, Theme.bg 100%);
+                }
+            }
+
+            HorizontalLayout {
+                padding-left: Theme.safe-left + Theme.space-4;
+                padding-right: Theme.safe-right + Theme.space-4;
+
+                Text {
+                    text: root.detail.title;
+                    color: Theme.text-primary;
+                    font-size: Theme.font-large-title;
+                    font-weight: Theme.weight-bold;
+                    wrap: word-wrap;
+                }
+            }
+
+            HorizontalLayout {
+                spacing: Theme.space-2;
+                padding-left: Theme.safe-left + Theme.space-4;
+                padding-right: Theme.safe-right + Theme.space-4;
+
+                if root.detail.certification != "" : Rectangle {
+                    width: 58px;
+                    height: 22px;
+                    border-radius: 5px;
+                    background: Theme.surface-elevated;
+
+                    Text {
+                        text: root.detail.certification;
+                        color: Theme.text-secondary;
+                        font-size: 12px;
+                        font-weight: Theme.weight-semibold;
+                        width: 100%;
+                        height: 100%;
+                        horizontal-alignment: center;
+                        vertical-alignment: center;
+                    }
+                }
+
+                Text {
+                    text: root.detail.meta;
+                    color: Theme.text-secondary;
+                    font-size: Theme.font-caption;
+                    font-weight: Theme.weight-semibold;
+                    vertical-alignment: center;
+                }
+            }
+
+            HorizontalLayout {
+                spacing: Theme.space-3;
+                padding-left: Theme.safe-left + Theme.space-4;
+                padding-right: Theme.safe-right + Theme.space-4;
+
+                PillButton {
+                    label: "Watch";
+                    primary: true;
+                    width: 112px;
+                    clicked => { root.watch(); }
+                }
+
+                PillButton {
+                    label: root.saved ? "Saved" : "Watch Later";
+                    primary: false;
+                    width: 148px;
+                    clicked => { root.toggle-saved(); }
+                }
+            }
+
+            if root.detail.genres != "" : HorizontalLayout {
+                padding-left: Theme.safe-left + Theme.space-4;
+                padding-right: Theme.safe-right + Theme.space-4;
+
+                Text {
+                    text: root.detail.genres;
+                    color: Theme.text-secondary;
+                    font-size: Theme.font-caption;
+                    wrap: word-wrap;
+                }
+            }
+
+            HorizontalLayout {
+                padding-left: Theme.safe-left + Theme.space-4;
+                padding-right: Theme.safe-right + Theme.space-4;
+
+                Text {
+                    text: root.detail.overview;
+                    color: Theme.text-primary;
+                    font-size: Theme.font-body;
+                    wrap: word-wrap;
+                }
+            }
+
+            if root.error != "" : HorizontalLayout {
+                padding-left: Theme.safe-left + Theme.space-4;
+                padding-right: Theme.safe-right + Theme.space-4;
+
+                Text {
+                    text: root.error;
+                    color: Theme.destructive;
+                    font-size: Theme.font-caption;
+                    wrap: word-wrap;
+                }
+            }
+
+            if root.loading : HorizontalLayout {
+                alignment: center;
+                Text {
+                    text: "Loading…";
+                    color: Theme.text-secondary;
+                    font-size: Theme.font-caption;
+                }
+            }
+
+            // ------------------------------------------------ TV episodes ---
+            if root.detail.kind == 1 && root.seasons.length > 0 : HorizontalLayout {
+                padding-left: Theme.safe-left + Theme.space-4;
+                padding-right: Theme.safe-right + Theme.space-4;
+
+                Text {
+                    text: "Episodes";
+                    color: Theme.text-primary;
+                    font-size: Theme.font-title;
+                    font-weight: Theme.weight-semibold;
+                }
+            }
+
+            if root.detail.kind == 1 && root.seasons.length > 0 : Flickable {
+                height: 36px;
+                content-width: chips.preferred-width;
+                content-height: self.height;
+
+                chips := HorizontalLayout {
+                    spacing: Theme.space-2;
+                    padding-left: Theme.safe-left + Theme.space-4;
+                    padding-right: Theme.safe-right + Theme.space-4;
+
+                    for chip in root.seasons : Rectangle {
+                        height: 36px;
+                        width: chip-text.preferred-width + 28px;
+                        border-radius: Theme.radius-pill;
+                        background: chip.number == root.season ? Theme.accent : Theme.surface;
+
+                        chip-text := Text {
+                            text: chip.label;
+                            color: chip.number == root.season ? #FFFFFF : Theme.text-primary;
+                            font-size: Theme.font-caption;
+                            font-weight: Theme.weight-semibold;
+                            width: parent.width;
+                            height: parent.height;
+                            horizontal-alignment: center;
+                            vertical-alignment: center;
+                        }
+
+                        TouchArea {
+                            clicked => { root.select-season(chip.number - 1); }
+                        }
+                    }
+                }
+            }
+
+            VerticalLayout {
+                padding-left: Theme.safe-left + Theme.space-4;
+                padding-right: Theme.safe-right + Theme.space-4;
+                spacing: Theme.space-2;
+
+                for episode in root.episodes : Rectangle {
+                    height: 74px;
+                    border-radius: Theme.radius-card;
+                    background: transparent;
+
+                    HorizontalLayout {
+                        spacing: Theme.space-3;
+
+                        Rectangle {
+                            width: 108px;
+                            height: 61px;
+                            border-radius: 8px;
+                            background: Theme.surface;
+                            clip: true;
+
+                            Image {
+                                source: episode.still;
+                                width: 100%;
+                                height: 100%;
+                                image-fit: cover;
+                            }
+                        }
+
+                        VerticalLayout {
+                            alignment: center;
+                            spacing: 2px;
+
+                            Text {
+                                text: episode.number + ". " + episode.title;
+                                color: Theme.text-primary;
+                                font-size: Theme.font-body;
+                                font-weight: Theme.weight-semibold;
+                                overflow: elide;
+                            }
+
+                            Text {
+                                text: episode.meta;
+                                color: Theme.text-secondary;
+                                font-size: Theme.font-caption;
+                                overflow: elide;
+                            }
+                        }
+                    }
+
+                    TouchArea {
+                        clicked => { root.episode-click(); }
+                    }
+                }
+            }
+
+            Rectangle {
+                height: Theme.space-6;
+                background: transparent;
+            }
+        }
+    }
+
+    // Floating back control, clear of the status bar and cutouts.
+    Rectangle {
+        x: Theme.safe-left + Theme.space-4;
+        y: Theme.safe-top + Theme.space-2;
+        width: 40px;
+        height: 40px;
+        border-radius: Theme.radius-pill;
+        background: Theme.surface-elevated;
+
+        Path {
+            viewbox-width: 24;
+            viewbox-height: 24;
+            width: 20px;
+            height: 20px;
+            x: (parent.width - self.width) / 2;
+            y: (parent.height - self.height) / 2;
+            fill: transparent;
+            stroke: Theme.text-primary;
+            stroke-width: 2px;
+            commands: "M15 4 L7 12 L15 20";
+        }
+
+        TouchArea {
+            clicked => { root.close(); }
+        }
+    }
+
+    // Momentary confirmation (saved, playback pending).
+    if root.toast != "" : Rectangle {
+        x: Theme.safe-left + Theme.space-4;
+        width: parent.width - Theme.safe-left - Theme.safe-right - Theme.space-4 * 2;
+        y: parent.height - Theme.safe-bottom - 76px;
+        height: 48px;
+        border-radius: Theme.radius-card;
+        background: Theme.surface-elevated;
+
+        Text {
+            text: root.toast;
+            color: Theme.text-primary;
+            font-size: Theme.font-caption;
+            width: 100%;
+            height: 100%;
+            horizontal-alignment: center;
+            vertical-alignment: center;
+        }
+
+        toast-timer := Timer {
+            interval: 2500ms;
+            running: root.toast != "";
+            triggered => { root.toast = ""; }
+        }
+    }
+}
