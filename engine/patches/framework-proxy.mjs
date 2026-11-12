@@ -6,7 +6,11 @@
  *
  *  1. A playlist is only detected from the Content-Type header or an .m3u8/.mpd
  *     URL suffix. Origins frequently serve a playlist with the wrong type or a
- *     disguised URL, so the body is sniffed for #EXTM3U as well.
+ *     disguised URL, so the body is sniffed for #EXTM3U as well — and, just as
+ *     important, that sniff is the *only* test. VixSrc serves encrypted MPEG-TS
+ *     segments as `video/.../0000-0250.html` with `Content-Type: text/html`, so
+ *     trusting the header rewrote binary segments and turned them into garbage
+ *     ("Cannot find sync byte. Most likely not a Transport Stream").
  *  2. Child URIs are resolved against the requested URL, not the URL after
  *     redirects, so protocol/root-relative children resolve against the wrong
  *     origin.
@@ -47,9 +51,11 @@ export function transformProxyService(source) {
 
     const bufferedReplacement = `        const contentType = response.headers.get('content-type') ?? '';
         let responseData = Buffer.from(await response.arrayBuffer());
+        // Only decode as text when the body actually starts like a playlist:
+        // the Content-Type header lies often enough to corrupt binary media.
         const __text = responseData.toString('utf-8');
-        const __looksLikePlaylist = /^\\s*#EXTM3U/.test(__text);
-        if (this.isManifestFile(contentType, proxyData.url) || __looksLikePlaylist) {
+        const __looksLikePlaylist = /^(?:\\uFEFF)?\\s*#EXTM3U/.test(__text);
+        if (__looksLikePlaylist) {
             // decodeURIComponent avoids percent-encoding drift in child URLs.
             const __base = response.url || proxyData.url;
             const rewrittenContent = this.rewriteManifest(__text, __base, proxyData.headers);

@@ -1,5 +1,5 @@
 {
-  "generatedAt": "2026-11-10T10:59:22.104Z",
+  "generatedAt": "2026-11-12T07:17:32.041Z",
   "cinepro": {
     "repo": "https://github.com/cinepro-org/core.git",
     "ref": "main-ecbc12d",
@@ -79,7 +79,7 @@
   },
   "bundle": {
     "path": "android/app/src/main/assets/engine/bundle.js",
-    "bytes": 1746578,
-    "sha256": "0e20ebf9daac3f9fe93d0069485efb95985733815ad6566f978bfd6a6069945e"
+    "bytes": 1746538,
+    "sha256": "5b5fa1198422403ad6dd51a99c996fd62c66a8947de201204fc66e0ca9a997bc"
   }
 }

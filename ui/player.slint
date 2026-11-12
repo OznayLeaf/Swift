@@ -1,0 +1,253 @@
+import { Theme } from "theme.slint";
+
+// Full-screen player (architecture.md §10).
+//
+// ExoPlayer's SurfaceView is composited above this window, so the page never
+// draws inside the video rectangle: it reserves a solid top bar and a solid
+// bottom bar and lets the video own everything between them (D27). With the
+// controls hidden the surface takes the whole window; a tap on the picture
+// brings them back.
+export component PlayerPage inherits Rectangle {
+    in property <bool> loading: true;
+    in property <string> title: "";
+    in property <string> error: "";
+    in property <bool> playing: false;
+    in property <bool> buffering: false;
+    in property <bool> controls: true;
+    in property <float> progress: 0;
+    in property <float> duration: 0;
+    in property <string> time-label: "";
+    in property <bool> locked: false;
+
+    callback close;
+    callback toggle-play;
+    callback seek(float);
+    callback skip(int);
+    callback toggle-controls;
+    callback toggle-lock;
+
+    background: #000000;
+
+    // Taps on the picture show or hide the controls. Input reaches the Slint
+    // window even over the video surface, because the native window owns the
+    // input queue. The bars below are later siblings, so they win over this.
+    TouchArea {
+        clicked => { root.toggle-controls(); }
+    }
+
+    // Top bar: back and the title, on solid black.
+    if root.controls : Rectangle {
+        y: 0;
+        width: 100%;
+        height: 56px + Theme.safe-top;
+        background: #000000;
+
+        HorizontalLayout {
+            y: Theme.safe-top;
+            x: Theme.safe-left + Theme.space-4;
+            height: 56px;
+            spacing: Theme.space-3;
+
+            back := Rectangle {
+                width: 40px;
+                height: 40px;
+                border-radius: 20px;
+                background: Theme.surface-elevated;
+
+                Text {
+                    text: "\u{2039}";
+                    color: Theme.text-primary;
+                    font-size: 26px;
+                    horizontal-alignment: center;
+                    vertical-alignment: center;
+                    width: 100%;
+                    height: 100%;
+                }
+
+                TouchArea {
+                    clicked => { root.close(); }
+                }
+            }
+
+            Text {
+                text: root.title;
+                color: Theme.text-primary;
+                font-size: Theme.font-caption;
+                font-weight: Theme.weight-semibold;
+                vertical-alignment: center;
+                horizontal-stretch: 1;
+                overflow: elide;
+            }
+
+            if root.locked : Text {
+                text: "Locked";
+                color: Theme.accent;
+                font-size: Theme.font-caption;
+                font-weight: Theme.weight-semibold;
+                vertical-alignment: center;
+            }
+        }
+    }
+
+    // Bottom bar: transport, timer, seek bar.
+    if root.controls : Rectangle {
+        y: root.height - self.height;
+        width: 100%;
+        height: 104px + Theme.safe-bottom;
+        background: #000000;
+
+        HorizontalLayout {
+            y: Theme.space-2;
+            x: Theme.safe-left + Theme.space-4;
+            width: root.width - Theme.safe-left - Theme.safe-right - Theme.space-4 * 2;
+            height: 44px;
+            spacing: Theme.space-2;
+
+            Rectangle {
+                width: 56px;
+                height: 44px;
+                border-radius: 10px;
+                background: Theme.surface;
+                Text {
+                    text: "\u{2212}10";
+                    color: Theme.text-primary;
+                    font-size: 14px;
+                    font-weight: Theme.weight-semibold;
+                    horizontal-alignment: center;
+                    vertical-alignment: center;
+                    width: 100%;
+                    height: 100%;
+                }
+                TouchArea { clicked => { root.skip(-10000); } }
+            }
+
+            Rectangle {
+                width: 64px;
+                height: 44px;
+                border-radius: 10px;
+                background: Theme.accent;
+                Text {
+                    // Text presentation (VS15), so the glyph never turns into an emoji.
+                    text: root.playing ? "\u{2016}\u{2016}\u{FE0E}" : "\u{25B6}\u{FE0E}";
+                    color: #FFFFFF;
+                    font-size: root.playing ? 18px : 20px;
+                    horizontal-alignment: center;
+                    vertical-alignment: center;
+                    width: 100%;
+                    height: 100%;
+                }
+                TouchArea { clicked => { root.toggle-play(); } }
+            }
+
+            Rectangle {
+                width: 56px;
+                height: 44px;
+                border-radius: 10px;
+                background: Theme.surface;
+                Text {
+                    text: "+10";
+                    color: Theme.text-primary;
+                    font-size: 14px;
+                    font-weight: Theme.weight-semibold;
+                    horizontal-alignment: center;
+                    vertical-alignment: center;
+                    width: 100%;
+                    height: 100%;
+                }
+                TouchArea { clicked => { root.skip(10000); } }
+            }
+
+            Text {
+                text: root.buffering ? root.time-label + "  \u{00B7}  Buffering" : root.time-label;
+                color: Theme.text-secondary;
+                font-size: Theme.font-caption;
+                horizontal-alignment: right;
+                vertical-alignment: center;
+                horizontal-stretch: 1;
+                overflow: elide;
+            }
+
+            lock := Rectangle {
+                width: 56px;
+                height: 44px;
+                border-radius: 10px;
+                background: root.locked ? Theme.accent : Theme.surface;
+                Text {
+                    text: "Lock";
+                    color: root.locked ? #FFFFFF : Theme.text-secondary;
+                    font-size: 12px;
+                    font-weight: Theme.weight-semibold;
+                    horizontal-alignment: center;
+                    vertical-alignment: center;
+                    width: 100%;
+                    height: 100%;
+                }
+                TouchArea { clicked => { root.toggle-lock(); } }
+            }
+        }
+
+        // Seek bar
+        Rectangle {
+            x: Theme.safe-left + Theme.space-4;
+            y: 60px;
+            width: root.width - Theme.safe-left - Theme.safe-right - Theme.space-4 * 2;
+            height: 4px;
+            border-radius: 2px;
+            background: #3A3A44;
+
+            Rectangle {
+                width: parent.width * root.progress;
+                height: 100%;
+                border-radius: 2px;
+                background: Theme.accent;
+            }
+
+            Rectangle {
+                x: parent.width * root.progress - self.width / 2;
+                width: 14px;
+                height: 14px;
+                y: -5px;
+                border-radius: 7px;
+                background: #FFFFFF;
+            }
+
+            TouchArea {
+                y: -18px;
+                height: 40px;
+                clicked => { root.seek(self.mouse-x / self.width); }
+                moved => { root.seek(self.mouse-x / self.width); }
+            }
+        }
+    }
+
+    // Status over the video: resolving, or a failure.
+    if (root.loading || root.error != "") && root.controls : Rectangle {
+        y: (root.height - self.height) / 2;
+        width: 100%;
+        height: 120px;
+        background: #000000;
+
+        VerticalLayout {
+            padding-left: 32px;
+            padding-right: 32px;
+            spacing: Theme.space-2;
+            alignment: center;
+
+            Text {
+                text: root.error != "" ? root.error : "Getting ready\u{2026}";
+                color: root.error != "" ? Theme.text-primary : Theme.text-secondary;
+                font-size: Theme.font-body;
+                horizontal-alignment: center;
+                wrap: word-wrap;
+            }
+
+            Text {
+                text: root.title;
+                color: Theme.text-secondary;
+                font-size: Theme.font-caption;
+                horizontal-alignment: center;
+                overflow: elide;
+            }
+        }
+    }
+}

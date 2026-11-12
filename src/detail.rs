@@ -24,6 +24,8 @@ struct State {
     detail: Option<Detail>,
     season: u16,
     saved: bool,
+    /// The loaded season's episodes: (season, episode, title).
+    episodes: Vec<(u16, u16, String)>,
 }
 
 thread_local! {
@@ -62,12 +64,13 @@ pub fn start(ui: &MainWindow) {
         let weak = weak.clone();
         move || toggle_saved(&weak)
     });
-    ui.on_detail_watch(|| {
-        // Playback lands in Phase 4; no fake player, just an honest note.
-        log::info!("watch tapped: streaming arrives in Phase 4");
+    ui.on_detail_watch({
+        let weak = weak.clone();
+        move || watch(&weak, None)
     });
-    ui.on_detail_episode_click(|| {
-        log::info!("episode tapped: playback arrives in Phase 4");
+    ui.on_detail_episode_click({
+        let weak = weak.clone();
+        move |index| watch(&weak, Some(index as usize))
     });
 }
 
@@ -268,6 +271,14 @@ fn load_season(ui: &MainWindow, season: u16) {
                 // `EpisodeRow` holds an image, which is not `Send`: build the
                 // rows inside the event loop from plain episode data.
                 let _ = weak.upgrade_in_event_loop(move |ui| {
+                    // STATE is thread-local: it must be written here, on the
+                    // event loop thread, not on the resolving worker.
+                    let entries: Vec<(u16, u16, String)> = episodes
+                        .iter()
+                        .map(|episode| (season, episode.number, episode.name.clone()))
+                        .collect();
+                    STATE.with(|state| state.borrow_mut().episodes = entries);
+
                     let rows: Vec<EpisodeRow> = episodes
                         .iter()
                         .map(|episode| EpisodeRow {
@@ -308,6 +319,53 @@ fn load_season(ui: &MainWindow, season: u16) {
             Err(error) => log::warn!("season {season} failed: {error}"),
         }
     });
+}
+
+/// Watch button (`index` = None) or a tapped episode row (`index` = Some).
+/// For TV the button plays the first episode of the season on screen.
+fn watch(ui: &Weak<MainWindow>, index: Option<usize>) {
+    let (detail, episodes) = STATE.with(|state| {
+        let state = state.borrow();
+        (state.detail.clone(), state.episodes.clone())
+    });
+    let Some(detail) = detail else { return };
+    log::info!(
+        "watch tapped: index={index:?}, {} episodes loaded, kind={:?}",
+        episodes.len(),
+        detail.kind
+    );
+
+    if detail.kind == MediaKind::Movie {
+        crate::player::open(
+            ui,
+            crate::player::Request::Movie { id: detail.id },
+            detail.name.clone(),
+        );
+        return;
+    }
+
+    let picked = match index {
+        Some(position) => episodes.get(position).cloned(),
+        None => episodes.first().cloned(),
+    };
+    let Some((season, episode, name)) = picked else {
+        set_toast(ui, "This season has no episodes yet");
+        return;
+    };
+    let label = if name.is_empty() {
+        format!("{}  \u{b7}  S{season}E{episode}", detail.name)
+    } else {
+        format!("{}  \u{b7}  S{season}E{episode} \u{b7} {name}", detail.name)
+    };
+    crate::player::open(
+        ui,
+        crate::player::Request::Episode {
+            id: detail.id,
+            season,
+            episode,
+        },
+        label,
+    );
 }
 
 fn episode_meta(episode: &tmdb::Episode) -> String {
@@ -354,7 +412,22 @@ pub extern "system" fn Java_cc_swift_MainActivity_nativeHandleBack(
     _env: jni::JNIEnv,
     _this: jni::objects::JObject,
 ) -> jni::sys::jboolean {
-    if handle_back() {
+    // Hardware Back reaches both `onKeyUp` and `onBackPressed` on some API
+    // levels; one press must only close one screen.
+    static LAST_BACK: std::sync::Mutex<Option<std::time::Instant>> =
+        std::sync::Mutex::new(None);
+    {
+        let mut last = LAST_BACK.lock().unwrap_or_else(|poison| poison.into_inner());
+        if let Some(at) = *last {
+            if at.elapsed() < std::time::Duration::from_millis(350) {
+                return 1;
+            }
+        }
+        *last = Some(std::time::Instant::now());
+    }
+
+    // The player sits above the detail screen, so it gets Back first.
+    if crate::player::handle_back() || handle_back() {
         1
     } else {
         0

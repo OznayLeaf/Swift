@@ -18,7 +18,7 @@ export component DetailPage inherits Rectangle {
     callback watch;
     callback toggle-saved;
     callback select-season(int);
-    callback episode-click;
+    callback episode-click(int);
 
     background: Theme.bg;
 
@@ -211,7 +211,7 @@ export component DetailPage inherits Rectangle {
                 padding-right: Theme.safe-right + Theme.space-4;
                 spacing: Theme.space-2;
 
-                for episode in root.episodes : Rectangle {
+                for episode[index] in root.episodes : Rectangle {
                     height: 74px;
                     border-radius: Theme.radius-card;
                     background: transparent;
@@ -256,7 +256,7 @@ export component DetailPage inherits Rectangle {
                     }
 
                     TouchArea {
-                        clicked => { root.episode-click(); }
+                        clicked => { root.episode-click(index); }
                     }
                 }
             }

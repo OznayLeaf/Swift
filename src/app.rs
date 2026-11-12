@@ -33,4 +33,5 @@ pub fn start(ui: &MainWindow) {
     crate::catalog::start(ui);
     crate::detail::start(ui);
     crate::library::start(ui);
+    crate::player::start(ui);
 }

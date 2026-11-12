@@ -2,12 +2,14 @@ slint::include_modules!();
 
 mod app;
 mod catalog;
+mod cinepro;
 mod detail;
 mod engine;
 mod images;
 mod library;
 mod models;
 mod paths;
+mod player;
 mod services;
 mod storage;
 mod tmdb;

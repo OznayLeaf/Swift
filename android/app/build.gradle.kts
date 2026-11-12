@@ -1,5 +1,9 @@
 import org.gradle.api.tasks.Exec
 
+// Media3 (ExoPlayer) renders video into an Android SurfaceView; Slint draws the
+// controls on top (architecture.md §10). Pinned to the current stable release.
+val media3Version = "1.11.1"
+
 plugins {
     id("com.android.application")
     id("org.jetbrains.kotlin.android")
@@ -59,6 +63,12 @@ android {
             useLegacyPackaging = false
         }
     }
+}
+
+dependencies {
+    implementation("androidx.media3:media3-exoplayer:$media3Version")
+    implementation("androidx.media3:media3-exoplayer-hls:$media3Version")
+    implementation("androidx.media3:media3-datasource:$media3Version")
 }
 
 val sdkDir: String = android.sdkDirectory.absolutePath

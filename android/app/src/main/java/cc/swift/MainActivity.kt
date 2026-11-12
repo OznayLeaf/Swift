@@ -24,6 +24,14 @@ class MainActivity : NativeActivity() {
         // Rust needs somewhere to cache catalog JSON and poster images.
         nativeSetPaths(filesDir.absolutePath, cacheDir.absolutePath)
 
+        // The window stays opaque: the player's SurfaceView is composited above
+        // it and the Slint player page reserves solid bars around the video
+        // (D27).
+        PlayerBridge.attach(this)
+        // Native threads cannot FindClass app classes, so the bridge hands
+        // itself (and its class) to Rust once.
+        nativeInitPlayer(PlayerBridge)
+
         startEngineService()
 
         // A live path for insets (rotation, cutout changes) …
@@ -42,6 +50,12 @@ class MainActivity : NativeActivity() {
     override fun onResume() {
         super.onResume()
         publishMetricsInsets()
+    }
+
+    override fun onStop() {
+        // Never keep decoding in the background (architecture.md §10).
+        PlayerBridge.onActivityStop()
+        super.onStop()
     }
 
     /**
@@ -68,6 +82,7 @@ class MainActivity : NativeActivity() {
         // so the next launch starts a fresh Node runtime with a fresh token.
         // Rotation does not recreate this activity (see configChanges).
         if (isFinishing) {
+            PlayerBridge.release()
             stopService(Intent(this, EngineService::class.java))
         }
         super.onDestroy()
@@ -141,6 +156,9 @@ class MainActivity : NativeActivity() {
 
     /** Implemented in Rust (src/detail.rs); true when an overlay closed. */
     private external fun nativeHandleBack(): Boolean
+
+    /** Implemented in Rust (src/player/mod.rs); keeps the player bridge reachable. */
+    private external fun nativeInitPlayer(bridge: PlayerBridge)
 
     companion object {
         private const val TAG = "Swift"

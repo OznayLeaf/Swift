@@ -234,6 +234,49 @@ Confirmed TMDb endpoints against the live API before writing the client: `trendi
 - To reference an element's own properties from a child (`Timer`, `debug()`), give the element an id first.
 - Nested Flickables are fine: a vertical page Flickable and horizontal shelves coexist; the drag has to start on the cards, not on the heading.
 
+## Phase 4 decisions (streaming and player)
+
+- **D27** — **The video surface is composited above the Slint window, and the player page keeps solid bars clear of it.** Slint's Android backend draws into the `NativeActivity` window surface (verified in `i-slint-backend-android-activity`: it only ever uses `AndroidApp::native_window()`), so every View is composited *above* Slint's output, and the "SurfaceView behind a transparent window" shape from §10 is not reachable. A translucent window was tried first and is worse: Slint repaints only damaged regions, so the previously drawn page stayed visible through the "transparent" player area. A dedicated `PlayerActivity` with a duplicated View-based control layer was rejected because §15 requires the UI to be Slint. Instead the player page owns a 56 dp top bar and a 104 dp bottom bar on solid black, and ExoPlayer's surface is placed in the rectangle between them. When the controls hide, Kotlin re-lays the surface to the full window, so tapping the picture really is a cinema-mode toggle.
+- **D28** — **Taps over the video reach Slint, not the SurfaceView.** The native window owns the input queue, so the View hierarchy never sees touches (proved by an `OnClickListener` that never fired). The player page has its own full-page `TouchArea` to toggle the controls, and the bars are later siblings so their buttons win over it.
+- **D29** — **Source ranking lives in Rust and fallback is automatic.** Playable sources first, then highest quality, then HLS before progressive; when ExoPlayer reports an error the next ranked source is prepared at the last known position, and the error page only appears when the list is exhausted. This is §10's "player-side safety net" without involving the engine again.
+- **D30** — **The engine token is attached only to loopback requests.** `ResolvingDataSource` adds `X-Swift-Token` when the host is `127.0.0.1`/`localhost`, so proxied manifests and segments authenticate while a direct third-party stream never sees the token (D8).
+- **D31** — **The proxy patch now detects playlists by body only.** VixSrc serves AES-128-encrypted MPEG-TS segments as `…/0000-0250.html` with `Content-Type: text/html`; the upstream `isManifestFile()` treats every `text/*` response as a playlist, decoded 210 KB of ciphertext as UTF-8 and rewrote it into proxy URLs. ExoPlayer then reported `Cannot find sync byte. Most likely not a Transport Stream`. `engine/patches/framework-proxy.mjs` now sniffs `#EXTM3U` and nothing else.
+
+## Phase 4 device results (same emulator)
+
+Media3 **1.11.1** (current stable). The engine's proxy already resolves and rewrites every URI (segment lines, `#EXT-X-MEDIA`, `#EXT-X-KEY`), so no extra client-side rewriting was needed; the gate token is the only addition.
+
+| Check | Result |
+|---|---|
+| Movie playback | HLS through the proxy, AES-128 encrypted; first frame ~3 s after the source was prepared |
+| TV episode | `tap episode` → same player, `…S1E2` in the title bar |
+| Pause / resume | Pass — two frames 1 s apart are identical while paused, and the icon switches back to play |
+| Skip ±10 s | Pass — `skip 10000 ms from 40521 -> 50521` |
+| Seek | Pass — `seek to 5177839 ms (50% of 10355678 ms)`, re-buffers and continues (`onRenderedFirstFrame` again) |
+| Auto-hide | Pass — controls disappear 4 s into playback |
+| Tap to show | Pass — tap on the picture restores the bars and shrinks the surface |
+| Back | Pass — player → detail → catalog, one press each (debounced, because hardware Back reaches both `onKeyUp` and `onBackPressed`) |
+| Failure path | Pass — before the proxy fix every source failed and the error page appeared instead of a crash |
+| Memory | UI PSS 242 MB, `:engine` 122 MB (budget ~150 MB) |
+
+### Proxy acceptance tests (§10)
+
+| # | Test | Result |
+|---|---|---|
+| 1 | Master playlist with several variants | Pass — 3 variants (480p/720p/1080p), 2087 segments in the 480p rendition |
+| 2 | Variants and segments fetched through the proxy | Pass — every child URI is `/v1/proxy?data=…` relative to the gate; `Range: bytes=1000-2999` returns `206`, `Content-Range: bytes 1000-2999/210000`, `Content-Length: 2000` |
+| 3 | Seeking forward and backward | Pass — seek to 50 % resumes with Range requests |
+| 4 | Quality switching mid-stream | Deferred to Phase 5 (the menu); `PlayerBridge.setMaxVideoHeight` is the mechanism |
+| 5 | External and in-manifest subtitles | Deferred to Phase 5 (the OMSS response already carries 4-7 subtitle tracks, kept in the session) |
+| 6 | `#EXT-X-KEY` and `#EXT-X-MAP` | `#EXT-X-KEY` pass (AES-128 key fetched through the proxy, playback decrypts); no `#EXT-X-MAP` source was available to test |
+| 7 | 10-minute playback with no engine growth | Not run — needs a long session; engine memory is measured above |
+
+**Other things that bit us in this phase:**
+- JNI class names use slashes (`cc/swift/PlayerBridge`), and `FindClass` on a native-attached thread only sees the bootstrap loader — the activity hands the bridge object to Rust once at start-up.
+- A Kotlin expression body (`fun play() = handler.post { … }`) returns `Boolean`, so the JNI signature became `()Z` and every call threw. Block bodies keep `()V`.
+- A SurfaceView only owns a surface while it is visible; keeping it `INVISIBLE` until the first video size arrived meant the video renderer never started and `onRenderedFirstFrame` never fired.
+- `#EXTM3U` sniffing alone is not enough if the playlist is BOM-prefixed; the patch tolerates a BOM and leading whitespace.
+
 ## Phase 3 device results (same emulator)
 
 Detail data verified against the live API first: `movie/550?append_to_response=release_dates` (runtime 139, US certification "R"), `tv/1396?append_to_response=content_ratings` (6 seasons, US "TV-MA"), `tv/1396/season/1` (episodes with `still_path`, `runtime`, `air_date`).
@@ -268,7 +311,8 @@ Detail data verified against the live API first: `movie/550?append_to_response=r
 - Hero and card taps are wired to `open-title` but intentionally do nothing until the detail screen exists (Phase 3).
 - Pull-to-refresh is not implemented (D20).
 - Episode progress bars wait for real progress (Phase 5, D26).
-- `Watch` and episode taps log only; playback lands in Phase 4.
+- Resume/Continue Watching, subtitles and the quality menu are Phase 5; the resolved sources and subtitle list are already kept per session.
+- The player does not yet use the episode list to advance to the next episode (Phase 5).
 - Watch Later is a grid of saved titles; "swipe to remove" (§11 offers long-press **or** swipe) is covered by long-press.
 - `dumpsys gfxinfo` cannot see Slint frames; use `dumpsys SurfaceFlinger --latency <layer>` for Slint performance work.
 - Framework 1.1.22 has no `platform=native`, so all playback goes through the loopback proxy (Phase 4 proxy acceptance tests will exercise it).

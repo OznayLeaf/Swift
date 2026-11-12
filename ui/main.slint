@@ -7,6 +7,7 @@ import { DiscoverPage } from "pages/discover.slint";
 import { WatchLaterPage } from "pages/watch_later.slint";
 import { SettingsPage } from "pages/settings.slint";
 import { DetailPage } from "detail.slint";
+import { PlayerPage } from "player.slint";
 import { PillButton } from "components/button.slint";
 
 export { Theme }
@@ -62,7 +63,28 @@ export component MainWindow inherits Window {
     callback detail-watch;
     callback detail-toggle-saved;
     callback detail-select-season(int);
-    callback detail-episode-click;
+    callback detail-episode-click(int);
+
+    // Player, filled by src/player/mod.rs.
+    in-out property <bool> player-open: false;
+    in-out property <string> player-title: "";
+    in-out property <bool> player-loading: true;
+    in-out property <string> player-error: "";
+    in-out property <bool> player-playing: false;
+    in-out property <bool> player-buffering: false;
+    in-out property <bool> player-controls: true;
+    in-out property <float> player-progress: 0;
+    in-out property <float> player-duration: 0;
+    in-out property <string> player-time-label: "";
+    in-out property <bool> player-locked: false;
+
+    callback player-close;
+    callback player-toggle-play;
+    callback player-seek(float);
+    callback player-skip(int);
+    callback player-retry;
+    callback player-toggle-lock;
+    callback player-toggle-controls;
 
     VerticalLayout {
         // Keep the tab bar clear of the gesture bar, with a little breathing
@@ -168,6 +190,32 @@ export component MainWindow inherits Window {
         watch => { root.detail-watch(); }
         toggle-saved => { root.detail-toggle-saved(); }
         select-season(index) => { root.detail-select-season(index); }
-        episode-click => { root.detail-episode-click(); }
+        episode-click(index) => { root.detail-episode-click(index); }
+    }
+
+    // The player covers everything, including the detail screen.
+    if root.player-open : PlayerPage {
+        x: 0;
+        y: 0;
+        width: 100%;
+        height: 100%;
+
+        loading: root.player-loading;
+        title: root.player-title;
+        error: root.player-error;
+        playing: root.player-playing;
+        buffering: root.player-buffering;
+        controls: root.player-controls;
+        progress: root.player-progress;
+        duration: root.player-duration;
+        time-label: root.player-time-label;
+        locked: root.player-locked;
+
+        close => { root.player-close(); }
+        toggle-play => { root.player-toggle-play(); }
+        seek(fraction) => { root.player-seek(fraction); }
+        skip(delta) => { root.player-skip(delta); }
+        toggle-controls => { root.player-toggle-controls(); }
+        toggle-lock => { root.player-toggle-lock(); }
     }
 }
