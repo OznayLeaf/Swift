@@ -34,4 +34,7 @@ pub fn start(ui: &MainWindow) {
     crate::detail::start(ui);
     crate::library::start(ui);
     crate::player::start(ui);
+    // Continue Watching is painted from disk immediately, before the first
+    // network row lands.
+    crate::continue_watching::refresh(&ui.as_weak());
 }

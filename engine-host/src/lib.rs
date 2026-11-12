@@ -67,6 +67,9 @@ pub extern "system" fn Java_cc_swift_EngineService_nativeStartEngine(
 
     std::env::set_var("SWIFT_ENGINE_PORT", port.to_string());
     std::env::set_var("SWIFT_ENGINE_TOKEN", token);
+    // One provider that never answers used to hold the whole resolve for 25 s.
+    // Eight seconds keeps every responsive provider and makes Watch start fast.
+    std::env::set_var("SWIFT_PROVIDER_TIMEOUT_MS", "8000");
     std::env::set_var("TMDB_API_KEY", tmdb_api_key);
     std::env::set_var("NODE_ENV", "production");
     std::env::set_var("CACHE_TYPE", "memory");

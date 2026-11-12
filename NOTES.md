@@ -318,3 +318,54 @@ Detail data verified against the live API first: `movie/550?append_to_response=r
 - Framework 1.1.22 has no `platform=native`, so all playback goes through the loopback proxy (Phase 4 proxy acceptance tests will exercise it).
 - Only one HLS provider returned a source for TMDb 550 during the spike; source quality varies per provider and per day, not per app bug.
 - Proxy Range/206, quality switching and subtitle fetching on device are Phase 4 work; the desktop check above only covers manifest rewriting.
+
+## Phase 5 — subtitles, quality, Next Episode, progress, speed
+
+Goal: subtitles, quality switching, Next Episode, saved progress with Continue Watching and
+exact-position resume, and — the user's priority — **faster start and less buffering**.
+
+### Decisions
+
+| # | Decision | Why |
+|---|---|---|
+| D32 | No provider scrape at startup; the engine is warmed by *prefetching* the hero title when the catalog paints, the title on the detail screen, and the first Continue Watching entry | The Phase 1 probe spent a provider's budget before the user asked for anything; prefetch reuses the engine's 1 h source cache, so Watch returns from cache instead of scraping |
+| D33 | Continue Watching is a real row (row 0 of each page), built from `progress.json`, and a tap resumes straight into the player | Two taps from launch to the exact frame, no detail screen in between |
+| D34 | Captions are drawn by Slint in a 40 dp solid strip under the picture; ExoPlayer only reports cue text | The video is a `SurfaceView` layer *above* the Slint window (D27), so nothing drawn over the video rectangle is ever visible. A `TextureView` + `SubtitleView` experiment rendered no frames at all and hid the whole UI, so it was reverted |
+| D35 | `SWIFT_PROVIDER_TIMEOUT_MS=8000`, side-loaded WebVTT merged with `MergingMediaSource`, `TextRenderer.experimentalSetLegacyDecodingEnabled(true)`, and subtitle playlists unwrapped by the proxy patch | Measured: one unresponsive provider held every resolve for the full 25 s default. Media3 1.11 refuses VTT samples on its non-legacy text path, and VixSrc wraps each WebVTT file in a one-segment HLS playlist that Media3 cannot read as a text track |
+
+### Buffer tuning (`DefaultLoadControl`)
+
+`8 s / 45 s / 700 ms / 1 500 ms` (min, max, playback, after-seek) with
+`prioritizeTimeOverSizeThresholds`, plus a 720p cap for the first frame.
+
+### Measurements on the emulator (DutchReaderTest, x86_64, software GL)
+
+| Check | Before | After |
+|---|---|---|
+| Cold source resolve (The Odyssey, 12 providers) | 25 276 ms | 9 943 ms |
+| Tap Watch (sources already resolved) → first frame | — | 2 808 ms |
+| App start → engine ready | probe scrape on top | 1.1 s, no scrape |
+| Resume from Continue Watching | — | seeks to the saved ms (verified 3 643 160 / 4 134 040 / 5 121 370) |
+
+### What was verified on device
+
+- Continue Watching: row appears above Trending, resumes at the exact saved position, and the
+  saved position survives force-stop + relaunch (`progress: 1 titles to resume` → 49 %).
+- Progress is written every ~5 s while playing and on exit.
+- Subtitle menu opens with the language list (`Off`, `Italian [Forced]`) and reports the pick.
+- Quality menu lists the heights the stream offers (`1080,720,480`) with Auto.
+- The player bars, seek bar, transport, lock and full-screen tap-to-show all still work after the
+  bottom bar grew to 132 dp.
+
+### Slint finding that cost the most time
+
+A `TouchArea` inside a plain `Rectangle` is **0 × 0** unless it is given `width: 100%; height: 100%`.
+Every new button silently forwarded its taps to the full-page `TouchArea` underneath.
+
+### Not verified (blocked when the emulator went offline)
+
+- Caption text actually appearing on screen: the pipeline (menu → track selection → cue event →
+  Slint strip) is wired and `textGroups=1` is reported, but the last runs did not reach a frame with
+  dialogue, and one run ended in a 403 from the origin, so this must be re-checked on hardware.
+- Quality switching mid-playback and Next Episode auto-advance (wired, compiled, not exercised).
+- Row removal at 95 % (code path exists; not exercised).

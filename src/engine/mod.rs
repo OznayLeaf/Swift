@@ -236,7 +236,10 @@ pub fn start(ui: slint::Weak<MainWindow>) -> Engine {
                     log::info!("engine ready on {base} with {providers} providers");
                     let _ = tx.send(EngineState::Ready { port });
                     set_status(&ui_for_task, "Ready", &format!("{providers} providers"));
-                    probe_sources(&client, &base, &token).await;
+                    // No startup scrape: Phase 1 proved the engine, and a
+                    // probe would spend a provider's budget while the user is
+                    // about to tap Watch. Resolution is prefetched from the
+                    // detail screen instead (D32).
                     return;
                 }
                 Ok(response) => log::warn!("engine health returned HTTP {}", response.status()),
@@ -256,47 +259,6 @@ pub fn start(ui: slint::Weak<MainWindow>) -> Engine {
     });
 
     engine
-}
-
-/// Phase 1 acceptance: prove real sources come back from the on-device engine.
-async fn probe_sources(client: &reqwest::Client, base: &str, token: &str) {
-    let url = format!("{base}/v1/movies/550");
-    match client
-        .get(&url)
-        .header("X-Swift-Token", token)
-        .send()
-        .await
-    {
-        Ok(response) if response.status().is_success() => {
-            match response.json::<ResolvedMedia>().await {
-                Ok(media) => {
-                    log::info!(
-                        "engine returned {} sources and {} subtitles for TMDb 550 (responseId {})",
-                        media.sources.len(),
-                        media.subtitles.len(),
-                        media.response_id
-                    );
-                    for source in media.sources.iter().take(5) {
-                        log::info!(
-                            "  source provider={} quality={} type={} proxied={} url={}",
-                            source
-                                .provider
-                                .as_ref()
-                                .map(|p| p.name.as_str())
-                                .unwrap_or("?"),
-                            source.quality,
-                            source.kind,
-                            source.proxied(),
-                            source.url
-                        );
-                    }
-                }
-                Err(error) => log::error!("could not parse the OMSS response: {error}"),
-            }
-        }
-        Ok(response) => log::error!("sources request failed with HTTP {}", response.status()),
-        Err(error) => log::error!("sources request failed: {error}"),
-    }
 }
 
 /// Pushes Android window insets into Slint so edge-to-edge content stays clear

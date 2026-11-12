@@ -51,15 +51,41 @@ export function transformProxyService(source) {
 
     const bufferedReplacement = `        const contentType = response.headers.get('content-type') ?? '';
         let responseData = Buffer.from(await response.arrayBuffer());
+        let __forcedType = null;
         // Only decode as text when the body actually starts like a playlist:
         // the Content-Type header lies often enough to corrupt binary media.
         const __text = responseData.toString('utf-8');
-        const __looksLikePlaylist = /^(?:\\uFEFF)?\\s*#EXTM3U/.test(__text);
+        const __looksLikePlaylist = /^(?:\uFEFF)?\s*#EXTM3U/.test(__text);
         if (__looksLikePlaylist) {
             // decodeURIComponent avoids percent-encoding drift in child URLs.
             const __base = response.url || proxyData.url;
-            const rewrittenContent = this.rewriteManifest(__text, __base, proxyData.headers);
-            responseData = Buffer.from(rewrittenContent, 'utf-8');
+            // Subtitle playlists wrap one WebVTT file in an HLS manifest, which
+            // the app's subtitle renderer cannot parse. Hand back the file.
+            const __lines = __text.split(String.fromCharCode(10)).map((line) => line.trim());
+            const __segment = __lines.find((line) => line.length > 0 && line.charAt(0) !== '#');
+            if (__segment && __segment.indexOf('.vtt') !== -1) {
+                const __childUrl = new URL(__segment, __base).toString();
+                const __child = await fetch(__childUrl, {
+                    headers: {
+                        ...(proxyData.headers ?? {}),
+                        'User-Agent': proxyData.headers?.['User-Agent'] ?? 'Mozilla/5.0',
+                    },
+                });
+                responseData = Buffer.from(await __child.arrayBuffer());
+                __forcedType = 'text/vtt';
+            }
+            else {
+                const rewrittenContent = this.rewriteManifest(__text, __base, proxyData.headers);
+                // Subtitle renditions in the origin's manifest cannot be played
+                // by the app (Media3 has no HLS text source), and the engine
+                // already hands us the WebVTT tracks for the menu. Dropping the
+                // renditions keeps the failing groups out of track selection.
+                const __withoutSubs = rewrittenContent
+                    .split(String.fromCharCode(10))
+                    .filter((line) => !/^#EXT-X-MEDIA:.*TYPE=SUBTITLES/i.test(line))
+                    .join(String.fromCharCode(10));
+                responseData = Buffer.from(__withoutSubs, 'utf-8');
+            }
         }`;
 
     out = replaceOnce(out, bufferedAnchor, bufferedReplacement, 'buffered manifest rewrite');
@@ -106,6 +132,12 @@ export function transformProxyService(source) {
     static decodeProxyData(encodedData) {`;
 
     out = replaceOnce(out, classEnd, guard, 'ssrf guard implementation');
+
+    // 5: a subtitle playlist unwrapped to its WebVTT file must be labelled as
+    // WebVTT, not as the mpegurl manifest it arrived as.
+    const typeAnchor = '            contentType: contentType || this.getMimeType(proxyData.url),';
+    const typeReplacement = '            contentType: __forcedType || contentType || this.getMimeType(proxyData.url),';
+    out = replaceOnce(out, typeAnchor, typeReplacement, 'buffered content-type');
 
     return out;
 }

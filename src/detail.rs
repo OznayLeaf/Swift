@@ -161,6 +161,10 @@ fn apply_detail(ui: &MainWindow, detail: Detail) {
     }
     if kind == MediaKind::Tv {
         load_season(ui, first_season);
+    } else {
+        // Warm the engine while the detail screen is on screen, so tapping
+        // Watch returns from the engine's cache instead of scraping again.
+        crate::player::prefetch(crate::player::Request::Movie { id: detail.id });
     }
 }
 
@@ -270,6 +274,14 @@ fn load_season(ui: &MainWindow, season: u16) {
 
                 // `EpisodeRow` holds an image, which is not `Send`: build the
                 // rows inside the event loop from plain episode data.
+                if let Some(first) = episodes.first() {
+                    crate::player::prefetch(crate::player::Request::Episode {
+                        id: tv_id,
+                        season,
+                        episode: first.number,
+                    });
+                }
+
                 let _ = weak.upgrade_in_event_loop(move |ui| {
                     // STATE is thread-local: it must be written here, on the
                     // event loop thread, not on the resolving worker.
@@ -336,36 +348,46 @@ fn watch(ui: &Weak<MainWindow>, index: Option<usize>) {
     );
 
     if detail.kind == MediaKind::Movie {
-        crate::player::open(
+        // Resume where this movie was left, if it was started.
+        if let Some(entry) = crate::storage::progress::store().get(detail.id, detail.kind) {
+            if entry.fraction() > 0.0 && entry.fraction() < 0.95 {
+                crate::player::open_entry(ui, entry);
+                return;
+            }
+        }
+        crate::player::open_movie(
             ui,
-            crate::player::Request::Movie { id: detail.id },
-            detail.name.clone(),
+            detail.id,
+            &detail.name,
+            detail.poster_path.clone(),
         );
         return;
     }
 
-    let picked = match index {
-        Some(position) => episodes.get(position).cloned(),
-        None => episodes.first().cloned(),
-    };
-    let Some((season, episode, name)) = picked else {
+    let position = index.unwrap_or(0);
+    let Some((season, episode, name)) = episodes.get(position).cloned() else {
         set_toast(ui, "This season has no episodes yet");
         return;
     };
-    let label = if name.is_empty() {
-        format!("{}  \u{b7}  S{season}E{episode}", detail.name)
-    } else {
-        format!("{}  \u{b7}  S{season}E{episode} \u{b7} {name}", detail.name)
-    };
-    crate::player::open(
-        ui,
-        crate::player::Request::Episode {
-            id: detail.id,
-            season,
-            episode,
-        },
-        label,
+    let mut target = crate::player::Target::episode(
+        detail.id,
+        &detail.name,
+        detail.poster_path.clone(),
+        season,
+        episode,
+        &name,
     );
+    if let Some((next_season, next_episode, next_name)) = episodes.get(position + 1).cloned() {
+        target.next = Some(Box::new(crate::player::Target::episode(
+            detail.id,
+            &detail.name,
+            detail.poster_path.clone(),
+            next_season,
+            next_episode,
+            &next_name,
+        )));
+    }
+    crate::player::open_target(ui, target, 0);
 }
 
 fn episode_meta(episode: &tmdb::Episode) -> String {

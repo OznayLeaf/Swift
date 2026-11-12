@@ -232,9 +232,15 @@ pub fn start(ui: &MainWindow) {
     let weak = ui.as_weak();
     ui.on_open_title(move |kind, row, card| {
         let kind = MediaKind::from_code(kind);
+        // Row 0 is Continue Watching: a tap resumes playback directly.
+        if row == 0 {
+            crate::continue_watching::open(&weak, kind, card.max(0) as usize);
+            return;
+        }
+
         let target = PAGES.with(|pages| {
             let pages = pages.borrow();
-            let slot = pages.page(kind).slot(row as usize)?;
+            let slot = pages.page(kind).slot(row as usize - 1)?;
             let title = slot.titles.get(card as usize)?;
             Some((title.id, title.kind))
         });
@@ -419,8 +425,15 @@ fn set_hero(ui: &MainWindow, kind: MediaKind, page: &mut PageModels) -> bool {
         MediaKind::Movie => ui.set_movies_hero(hero.clone()),
         MediaKind::Tv => ui.set_tv_hero(hero.clone()),
     }
+    let hero_id = title.id;
     page.hero = Some(hero);
     page.hero_title = Some(title);
+
+    // The hero is the likeliest first Watch tap: resolve its sources while the
+    // catalog is still painting, so playback does not wait for the scrape.
+    if kind == MediaKind::Movie {
+        crate::player::prefetch(crate::player::Request::Movie { id: hero_id });
+    }
     true
 }
 

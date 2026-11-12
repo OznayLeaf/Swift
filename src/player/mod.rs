@@ -3,18 +3,19 @@
 //! Player (architecture.md §10).
 //!
 //! Rust decides *what* plays: it resolves sources through the engine, ranks
-//! them, and falls back down the list when ExoPlayer rejects one. Kotlin only
-//! owns the SurfaceView and the ExoPlayer instance; it reports state back
-//! through one JNI callback. The controls are Slint and live on top of the
-//! video (D27).
+//! them, and falls back down the list when ExoPlayer rejects one. It also owns
+//! the subtitle and quality choices, resume positions, progress saving and the
+//! next-episode hand-off. Kotlin only owns the SurfaceView and the ExoPlayer
+//! instance; it reports state back through one JNI callback.
 
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Mutex, OnceLock};
 
 use jni::objects::{JClass, JString};
-use slint::{ComponentHandle, SharedString, Weak};
+use slint::{ComponentHandle, ModelRc, SharedString, VecModel, Weak};
 
-use crate::models::{ResolvedMedia, StreamSource};
+use crate::models::{MediaKind, StreamSource, SubtitleTrack};
+use crate::storage::progress::{store as progress, Entry};
 use crate::MainWindow;
 
 mod bridge;
@@ -23,7 +24,84 @@ static OPEN: AtomicBool = AtomicBool::new(false);
 static UI: OnceLock<Weak<MainWindow>> = OnceLock::new();
 static SESSION: Mutex<Option<Session>> = Mutex::new(None);
 
-/// Asked for by the detail screen: either a movie or one episode.
+/// Cap used by `Auto` so the first frame arrives quickly; the menu can lift it.
+const AUTO_MAX_HEIGHT: u32 = 720;
+
+/// What is playing, so progress and Next Episode can work.
+#[derive(Debug, Clone)]
+pub struct Target {
+    pub kind: MediaKind,
+    pub id: u64,
+    pub name: String,
+    pub poster_path: Option<String>,
+    pub season: Option<u16>,
+    pub episode: Option<u16>,
+    pub episode_name: Option<String>,
+    /// Next episode of the same show, when the detail screen knew it.
+    pub next: Option<Box<Target>>,
+}
+
+impl Target {
+    pub fn movie(id: u64, name: &str, poster_path: Option<String>) -> Self {
+        Self {
+            kind: MediaKind::Movie,
+            id,
+            name: name.to_string(),
+            poster_path,
+            season: None,
+            episode: None,
+            episode_name: None,
+            next: None,
+        }
+    }
+
+    pub fn episode(
+        id: u64,
+        show: &str,
+        poster_path: Option<String>,
+        season: u16,
+        episode: u16,
+        episode_name: &str,
+    ) -> Self {
+        Self {
+            kind: MediaKind::Tv,
+            id,
+            name: show.to_string(),
+            poster_path,
+            season: Some(season),
+            episode: Some(episode),
+            episode_name: Some(episode_name.to_string()),
+            next: None,
+        }
+    }
+
+    fn request(&self) -> Request {
+        match (self.season, self.episode) {
+            (Some(season), Some(episode)) => Request::Episode {
+                id: self.id,
+                season,
+                episode,
+            },
+            _ => Request::Movie { id: self.id },
+        }
+    }
+
+    fn entry(&self, position_ms: u64, duration_ms: u64) -> Entry {
+        Entry {
+            id: self.id,
+            kind: self.kind,
+            name: self.name.clone(),
+            poster_path: self.poster_path.clone(),
+            season: self.season,
+            episode: self.episode,
+            episode_name: self.episode_name.clone(),
+            position_ms,
+            duration_ms,
+            updated_at: 0,
+        }
+    }
+}
+
 #[derive(Debug, Clone, Copy)]
 pub enum Request {
     Movie { id: u64 },
@@ -32,12 +110,20 @@ pub enum Request {
 
 struct Session {
     sources: Vec<StreamSource>,
-    /// Source indices, best first.
     order: Vec<usize>,
     rank: usize,
     token: String,
+    target: Target,
+    subtitles: Vec<SubtitleTrack>,
     position: u64,
     duration: u64,
+    playing: bool,
+    saved_position: u64,
+    /// Index into the subtitle menu (0 = Off).
+    subtitle: usize,
+    /// Index into the quality menu (0 = Auto).
+    quality: usize,
+    qualities: Vec<u32>,
 }
 
 // Event kinds, mirrored in PlayerBridge.kt.
@@ -47,12 +133,13 @@ const EVENT_BUFFERING: i32 = 2;
 const EVENT_PLAYING: i32 = 3;
 const EVENT_ENDED: i32 = 4;
 const EVENT_ERROR: i32 = 5;
+const EVENT_TRACKS: i32 = 7;
+const EVENT_CUES: i32 = 8;
 
 pub fn is_open() -> bool {
     OPEN.load(Ordering::Relaxed)
 }
 
-/// System Back closes the player first (architecture.md §11).
 pub fn handle_back() -> bool {
     if !is_open() {
         return false;
@@ -95,32 +182,97 @@ pub fn start(ui: &MainWindow) {
         let weak = weak.clone();
         move || toggle_controls(&weak)
     });
+    ui.on_player_open_menu({
+        let weak = weak.clone();
+        move |menu| {
+            let _ = weak.upgrade_in_event_loop(move |ui| ui.set_player_menu(menu));
+        }
+    });
+    ui.on_player_pick_subtitle({
+        let weak = weak.clone();
+        move |index| pick_subtitle(&weak, index)
+    });
+    ui.on_player_pick_quality({
+        let weak = weak.clone();
+        move |index| pick_quality(&weak, index)
+    });
+    ui.on_player_next({
+        let weak = weak.clone();
+        move || play_next(&weak)
+    });
 }
 
-/// Opens the player and starts resolving. `title` is what the top bar shows.
-pub fn open(ui: &Weak<MainWindow>, request: Request, title: String) {
-    OPEN.store(true, Ordering::Relaxed);
-    *SESSION.lock().unwrap_or_else(|poison| poison.into_inner()) = None;
+// ------------------------------------------------------------ opening ------
 
-    let title_text: SharedString = title.into();
+pub fn open_movie(ui: &Weak<MainWindow>, id: u64, title: &str, poster_path: Option<String>) {
+    let target = Target::movie(id, title, poster_path);
+    open_target(ui, target, 0);
+}
+
+/// Resumes from a Continue Watching entry at its exact saved position.
+pub fn open_entry(ui: &Weak<MainWindow>, entry: Entry) {
+    let target = Target {
+        kind: entry.kind,
+        id: entry.id,
+        name: entry.name.clone(),
+        poster_path: entry.poster_path.clone(),
+        season: entry.season,
+        episode: entry.episode,
+        episode_name: entry.episode_name.clone(),
+        next: None,
+    };
+    open_target(ui, target, entry.position_ms);
+}
+
+pub fn open_target(ui: &Weak<MainWindow>, target: Target, start_ms: u64) {
+    OPEN.store(true, Ordering::Relaxed);
+    *SESSION.lock().unwrap_or_else(|p| p.into_inner()) = None;
+    CONTROLS_EPOCH.fetch_add(1, Ordering::Relaxed);
+
+    let label = match (target.season, target.episode) {
+        (Some(season), Some(episode)) => match target.episode_name.as_deref() {
+            Some(name) if !name.is_empty() => {
+                format!("{}  \u{b7}  S{season}E{episode} \u{b7} {name}", target.name)
+            }
+            _ => format!("{}  \u{b7}  S{season}E{episode}", target.name),
+        },
+        _ => target.name.clone(),
+    };
+
+    let resume = start_ms;
+    let has_next = target.next.is_some();
+    let title: SharedString = label.into();
     let _ = ui.upgrade_in_event_loop(move |ui| {
         ui.set_player_open(true);
-        ui.set_player_title(title_text);
+        ui.set_player_title(title);
         ui.set_player_loading(true);
         ui.set_player_error(SharedString::new());
         ui.set_player_playing(false);
         ui.set_player_buffering(false);
         ui.set_player_controls(true);
+        ui.set_player_menu(0);
         ui.set_player_progress(0.0);
         ui.set_player_duration(0.0);
-        ui.set_player_time_label("0:00".into());
+        ui.set_player_time_label(if resume > 0 {
+            format!("Resuming at {}", clock(resume)).into()
+        } else {
+            "0:00".into()
+        });
+        ui.set_player_has_next(has_next);
+        ui.set_player_subtitle_labels(ModelRc::new(VecModel::from(Vec::<SharedString>::new())));
+        ui.set_player_subtitle_label("Subtitles".into());
+        ui.set_player_subtitle(0);
+        ui.set_player_quality_labels(ModelRc::new(VecModel::from(vec![
+            SharedString::from("Auto"),
+        ])));
+        ui.set_player_quality(0);
     });
     bridge::set_controls_visible(true);
 
     let weak = ui.clone();
     crate::app::runtime().spawn(async move {
         let provider = crate::cinepro::StreamProvider::new();
-        let resolved = match request {
+        let resolved = match target.request() {
             Request::Movie { id } => provider.resolve_movie(id).await,
             Request::Episode { id, season, episode } => {
                 provider.resolve_episode(id, season, episode).await
@@ -131,16 +283,32 @@ pub fn open(ui: &Weak<MainWindow>, request: Request, title: String) {
             Ok(media) => {
                 let order = rank_sources(&media.sources);
                 let token = crate::engine::launch_config().token.clone();
-                *SESSION.lock().unwrap_or_else(|poison| poison.into_inner()) =
-                    Some(Session {
-                        sources: media.sources,
-                        order,
-                        rank: 0,
-                        token,
-                        position: 0,
-                        duration: 0,
-                    });
-                prepare_current(&weak, 0);
+                let subtitles = media.subtitles.clone();
+                let has_next = target.next.is_some();
+                *SESSION.lock().unwrap_or_else(|p| p.into_inner()) = Some(Session {
+                    sources: media.sources,
+                    order,
+                    rank: 0,
+                    token,
+                    target,
+                    subtitles: subtitles.clone(),
+                    position: start_ms,
+                    duration: 0,
+                    playing: false,
+                    saved_position: start_ms,
+                    subtitle: 0,
+                    quality: 0,
+                    qualities: Vec::new(),
+                });
+
+                let labels = subtitle_labels(&subtitles);
+                let ui_for_labels = weak.clone();
+                let _ = ui_for_labels.upgrade_in_event_loop(move |ui| {
+                    ui.set_player_subtitle_labels(ModelRc::new(VecModel::from(labels)));
+                    ui.set_player_has_next(has_next);
+                });
+
+                prepare_current(start_ms);
             }
             Err(error) => {
                 log::warn!("could not resolve sources: {error:?}");
@@ -150,8 +318,99 @@ pub fn open(ui: &Weak<MainWindow>, request: Request, title: String) {
     });
 }
 
-/// Highest quality first, playable sources before the rest, HLS before
-/// progressive at the same quality (it adapts and switches faster).
+/// Resolve a source ahead of time so tapping Watch is instant. The engine
+/// caches the response for an hour, so the prefetch is free once it lands.
+/// Warms the engine for a Continue Watching entry, so resuming skips the scrape.
+pub fn prefetch_entry(entry: &Entry) {
+    match (entry.season, entry.episode) {
+        (Some(season), Some(episode)) => prefetch(Request::Episode {
+            id: entry.id,
+            season,
+            episode,
+        }),
+        _ => prefetch(Request::Movie { id: entry.id }),
+    }
+}
+
+pub fn prefetch(request: Request) {
+    let key = match request {
+        Request::Movie { id } => format!("movie:{id}"),
+        Request::Episode { id, season, episode } => format!("tv:{id}:{season}:{episode}"),
+    };
+    static SEEN: OnceLock<Mutex<Vec<String>>> = OnceLock::new();
+    let seen = SEEN.get_or_init(|| Mutex::new(Vec::new()));
+    {
+        let mut seen = seen.lock().unwrap_or_else(|p| p.into_inner());
+        if seen.iter().any(|entry| entry == &key) {
+            return;
+        }
+        seen.push(key.clone());
+        if seen.len() > 40 {
+            seen.remove(0);
+        }
+    }
+
+    crate::app::runtime().spawn(async move {
+        let provider = crate::cinepro::StreamProvider::new();
+        let started = std::time::Instant::now();
+        let result = match request {
+            Request::Movie { id } => provider.resolve_movie(id).await,
+            Request::Episode { id, season, episode } => {
+                provider.resolve_episode(id, season, episode).await
+            }
+        };
+        match result {
+            Ok(media) => log::info!(
+                "prefetched {key}: {} sources in {} ms",
+                media.sources.len(),
+                started.elapsed().as_millis()
+            ),
+            Err(error) => log::debug!("prefetch {key} failed: {error:?}"),
+        }
+    });
+}
+
+fn subtitle_labels(tracks: &[SubtitleTrack]) -> Vec<SharedString> {
+    let mut labels: Vec<SharedString> = vec!["Off".into()];
+    let mut seen: Vec<String> = Vec::new();
+    for track in tracks {
+        let language = if track.language.is_empty() {
+            "und".to_string()
+        } else {
+            track.language.clone()
+        };
+        if seen.contains(&language) {
+            continue;
+        }
+        seen.push(language);
+        let label = if track.label.is_empty() {
+            language_name(&track.language)
+        } else {
+            track.label.clone()
+        };
+        labels.push(label.into());
+    }
+    labels
+}
+
+fn language_name(code: &str) -> String {
+    match code {
+        "en" | "eng" => "English".into(),
+        "es" | "spa" => "Spanish".into(),
+        "fr" | "fre" | "fra" => "French".into(),
+        "de" | "ger" | "deu" => "German".into(),
+        "it" | "ita" => "Italian".into(),
+        "pt" | "por" => "Portuguese".into(),
+        "ar" | "ara" => "Arabic".into(),
+        "hi" | "hin" => "Hindi".into(),
+        "ja" | "jpn" => "Japanese".into(),
+        "ko" | "kor" => "Korean".into(),
+        "ru" | "rus" => "Russian".into(),
+        "zh" | "chi" | "zho" => "Chinese".into(),
+        other => other.to_uppercase(),
+    }
+}
+
 fn rank_sources(sources: &[StreamSource]) -> Vec<usize> {
     let mut order: Vec<usize> = (0..sources.len()).collect();
     order.sort_by_key(|&index| {
@@ -169,37 +428,40 @@ fn quality_score(quality: &str) -> u32 {
     digits.parse().unwrap_or(0)
 }
 
-fn prepare_current(ui: &Weak<MainWindow>, start_ms: u64) {
-    let (url, is_hls, token) = {
-        let session = SESSION.lock().unwrap_or_else(|poison| poison.into_inner());
-        let Some(session) = session.as_ref() else {
-            return;
-        };
-        let Some(&index) = session.order.get(session.rank) else {
-            return;
-        };
+// ---------------------------------------------------------- preparing ------
+
+fn prepare_current(start_ms: u64) {
+    let payload = {
+        let session = SESSION.lock().unwrap_or_else(|p| p.into_inner());
+        let Some(session) = session.as_ref() else { return };
+        let Some(&index) = session.order.get(session.rank) else { return };
         let source = &session.sources[index];
-        (
-            source.url.clone(),
-            source.is_hls(),
-            session.token.clone(),
-        )
+        let subtitles = serde_json::json!(session
+            .subtitles
+            .iter()
+            .map(|track| serde_json::json!({
+                "url": track.url,
+                "language": track.language,
+                "label": track.label,
+            }))
+            .collect::<Vec<_>>())
+        .to_string();
+        (source.url.clone(), source.is_hls(), session.token.clone(), subtitles)
     };
 
     log::info!(
         "preparing {} source at {} ms",
-        if is_hls { "HLS" } else { "progressive" },
+        if payload.1 { "HLS" } else { "progressive" },
         start_ms
     );
-    bridge::prepare(&url, is_hls, start_ms, &token);
+    bridge::prepare(&payload.0, payload.1, start_ms, &payload.2, &payload.3);
+    bridge::set_max_video_height(AUTO_MAX_HEIGHT);
 }
 
-fn prepare_next_rank(ui: &Weak<MainWindow>, reason: &str) {
+fn prepare_next_rank(reason: &str) {
     let position = {
-        let mut session = SESSION.lock().unwrap_or_else(|poison| poison.into_inner());
-        let Some(session) = session.as_mut() else {
-            return;
-        };
+        let mut session = SESSION.lock().unwrap_or_else(|p| p.into_inner());
+        let Some(session) = session.as_mut() else { return };
         session.rank += 1;
         if session.rank >= session.order.len() {
             None
@@ -207,15 +469,16 @@ fn prepare_next_rank(ui: &Weak<MainWindow>, reason: &str) {
             Some(session.position)
         }
     };
-
     match position {
         Some(position) => {
             log::warn!("source failed ({reason}); falling back to the next ranked source");
-            prepare_current(ui, position);
+            prepare_current(position);
         }
         None => {
             log::error!("every source failed; last error: {reason}");
-            fail(ui, &format!("Playback failed: {reason}"));
+            if let Some(ui) = UI.get() {
+                fail(ui, &format!("Playback failed: {reason}"));
+            }
         }
     }
 }
@@ -231,12 +494,52 @@ fn fail(ui: &Weak<MainWindow>, message: &str) {
     });
 }
 
-fn set_progress(ui: &MainWindow, position_ms: u64, duration_ms: u64) {
-    let duration = if duration_ms == 0 {
-        0.0
-    } else {
-        duration_ms as f32 / 1000.0
+// ------------------------------------------------------------ progress ------
+
+fn save_progress(force: bool) {
+    let snapshot = {
+        let session = SESSION.lock().unwrap_or_else(|p| p.into_inner());
+        let Some(session) = session.as_ref() else { return };
+        if session.duration == 0 {
+            return;
+        }
+        if !force && session.position.abs_diff(session.saved_position) < 5_000 {
+            return;
+        }
+        Some((
+            session.target.clone(),
+            session.position,
+            session.duration,
+        ))
     };
+    let Some((target, position, duration)) = snapshot else { return };
+
+    {
+        let mut session = SESSION.lock().unwrap_or_else(|p| p.into_inner());
+        if let Some(session) = session.as_mut() {
+            session.saved_position = position;
+        }
+    }
+
+    let fraction = position as f32 / duration as f32;
+    if fraction >= 0.95 {
+        progress().remove(target.id, target.kind);
+        log::info!("finished {} at {}%", target.name, (fraction * 100.0) as u32);
+    } else if position > 3_000 {
+        progress().save(target.entry(position, duration));
+    }
+}
+
+fn refresh_rows() {
+    if let Some(ui) = UI.get() {
+        crate::continue_watching::refresh(ui);
+    }
+}
+
+// ------------------------------------------------------------- events ------
+
+fn set_progress(ui: &MainWindow, position_ms: u64, duration_ms: u64) {
+    let duration = duration_ms as f32 / 1000.0;
     let position = position_ms as f32 / 1000.0;
     ui.set_player_duration(duration);
     ui.set_player_progress(if duration > 0.0 {
@@ -244,14 +547,7 @@ fn set_progress(ui: &MainWindow, position_ms: u64, duration_ms: u64) {
     } else {
         0.0
     });
-    ui.set_player_time_label(
-        format!(
-            "{} / {}",
-            clock(position_ms),
-            clock(duration_ms)
-        )
-        .into(),
-    );
+    ui.set_player_time_label(format!("{} / {}", clock(position_ms), clock(duration_ms)).into());
 }
 
 fn clock(ms: u64) -> String {
@@ -273,7 +569,7 @@ fn handle_event(ui: &MainWindow, kind: i32, a: u64, b: u64, message: String) {
     match kind {
         EVENT_READY => {
             {
-                let mut session = SESSION.lock().unwrap_or_else(|poison| poison.into_inner());
+                let mut session = SESSION.lock().unwrap_or_else(|p| p.into_inner());
                 if let Some(session) = session.as_mut() {
                     session.duration = a;
                 }
@@ -281,74 +577,118 @@ fn handle_event(ui: &MainWindow, kind: i32, a: u64, b: u64, message: String) {
             ui.set_player_loading(false);
             ui.set_player_error(SharedString::new());
             ui.set_player_buffering(false);
-            set_progress(ui, 0, a);
-            // Arm the auto-hide: controls drop away once playback is steady.
+            set_progress(ui, a.max(0), a);
             set_controls(ui, true);
             bridge::play();
         }
         EVENT_TICK => {
-            {
-                let mut session = SESSION.lock().unwrap_or_else(|poison| poison.into_inner());
-                if let Some(session) = session.as_mut() {
-                    session.position = a;
-                    session.duration = b;
+            let position = {
+                let mut session = SESSION.lock().unwrap_or_else(|p| p.into_inner());
+                match session.as_mut() {
+                    Some(session) => {
+                        session.position = a;
+                        if b > 0 {
+                            session.duration = b;
+                        }
+                        session.playing
+                    }
+                    None => return,
                 }
-            }
+            };
             set_progress(ui, a, b);
+            if position {
+                save_progress(false);
+            }
         }
         EVENT_BUFFERING => {
             ui.set_player_buffering(a == 1);
         }
         EVENT_PLAYING => {
-            ui.set_player_playing(a == 1);
-            if a == 1 {
+            let playing = a == 1;
+            {
+                let mut session = SESSION.lock().unwrap_or_else(|p| p.into_inner());
+                if let Some(session) = session.as_mut() {
+                    session.playing = playing;
+                }
+            }
+            ui.set_player_playing(playing);
+            if playing {
                 ui.set_player_buffering(false);
-                // Re-arm whenever playback resumes after a pause.
                 if ui.get_player_controls() {
                     set_controls(ui, true);
                 }
+            } else {
+                // Paused: this is a natural moment to persist the position.
+                save_progress(true);
             }
         }
         EVENT_ENDED => {
             ui.set_player_playing(false);
             ui.set_player_controls(true);
+            save_progress(true);
+            play_next(&weak);
         }
         EVENT_ERROR => {
             log::warn!("player error {a}: {message}");
             ui.set_player_buffering(false);
-            prepare_next_rank(&weak, &message);
+            prepare_next_rank(&message);
+        }
+        EVENT_TRACKS => {
+            apply_tracks(ui, &message);
+        }
+        EVENT_CUES => {
+            // Captions are drawn by Slint in a solid strip under the picture,
+            // the only region the video surface does not cover (D34).
+            ui.set_player_caption(message.as_str().into());
         }
         _ => {}
     }
 }
 
-fn toggle_play(ui: &Weak<MainWindow>) {
-    let playing = SESSION
-        .lock()
-        .unwrap_or_else(|poison| poison.into_inner())
-        .as_ref()
-        .map(|session| session.position > 0)
-        .unwrap_or(false);
-    let _ = playing;
-    // The event stream is the source of truth; ask Kotlin and let the
-    // PLAYING event update the UI.
-    let playing_now = UI
+/// `"1080,720,480|720"` — the heights the stream offers and the one in use.
+fn apply_tracks(ui: &MainWindow, payload: &str) {
+    let (list, _selected) = payload.split_once('|').unwrap_or((payload, ""));
+    let mut heights: Vec<u32> = list
+        .split(',')
+        .filter_map(|value| value.trim().parse::<u32>().ok())
+        .filter(|height| *height > 0)
+        .collect();
+    heights.sort_unstable_by(|a, b| b.cmp(a));
+    heights.dedup();
+
+    {
+        let mut session = SESSION.lock().unwrap_or_else(|p| p.into_inner());
+        if let Some(session) = session.as_mut() {
+            if session.qualities != heights {
+                session.qualities = heights.clone();
+            }
+        }
+    }
+
+    let mut labels: Vec<SharedString> = vec!["Auto".into()];
+    labels.extend(heights.iter().map(|h| format!("{h}p").into()));
+    ui.set_player_quality_labels(ModelRc::new(VecModel::from(labels)));
+}
+
+// ------------------------------------------------------------ actions ------
+
+fn toggle_play(_ui: &Weak<MainWindow>) {
+    let playing = UI
         .get()
         .and_then(|weak| weak.upgrade())
         .map(|ui| ui.get_player_playing())
         .unwrap_or(false);
-    if playing_now {
+    if playing {
         bridge::pause();
     } else {
         bridge::play();
     }
-    let _ = ui;
 }
 
-fn seek_fraction(ui: &Weak<MainWindow>, fraction: f32) {
+fn seek_fraction(_ui: &Weak<MainWindow>, fraction: f32) {
     let duration = SESSION
         .lock()
-        .unwrap_or_else(|poison| poison.into_inner())
+        .unwrap_or_else(|p| p.into_inner())
         .as_ref()
         .map(|session| session.duration)
         .unwrap_or(0);
@@ -356,14 +696,13 @@ fn seek_fraction(ui: &Weak<MainWindow>, fraction: f32) {
         return;
     }
     let target = (fraction.clamp(0.0, 1.0) as f64 * duration as f64) as u64;
-    log::info!("seek to {target} ms ({:.0}% of {duration} ms)", fraction * 100.0);
+    log::info!("seek to {target} ms ({:.0}%)", fraction * 100.0);
     bridge::seek_to(target);
-    let _ = ui;
 }
 
-fn skip(ui: &Weak<MainWindow>, delta: i32) {
+fn skip(_ui: &Weak<MainWindow>, delta: i32) {
     let (position, duration) = {
-        let session = SESSION.lock().unwrap_or_else(|poison| poison.into_inner());
+        let session = SESSION.lock().unwrap_or_else(|p| p.into_inner());
         match session.as_ref() {
             Some(session) => (session.position, session.duration),
             None => return,
@@ -375,18 +714,109 @@ fn skip(ui: &Weak<MainWindow>, delta: i32) {
         position.saturating_add(delta as u64)
     };
     let target = if duration > 0 { target.min(duration) } else { target };
-    log::info!("skip {delta} ms from {position} -> {target}");
     bridge::seek_to(target);
-    let _ = ui;
+}
+
+fn pick_subtitle(ui: &Weak<MainWindow>, index: i32) {
+    let (language, label) = {
+        let mut session = SESSION.lock().unwrap_or_else(|p| p.into_inner());
+        let Some(session) = session.as_mut() else { return };
+        if index <= 0 {
+            session.subtitle = 0;
+            (String::new(), "Off".to_string())
+        } else {
+            let mut seen: Vec<String> = Vec::new();
+            let mut chosen: Option<(String, String)> = None;
+            for track in &session.subtitles {
+                let language = if track.language.is_empty() {
+                    "und".to_string()
+                } else {
+                    track.language.clone()
+                };
+                if seen.contains(&language) {
+                    continue;
+                }
+                seen.push(language.clone());
+                if seen.len() == index as usize {
+                    let label = if track.label.is_empty() {
+                        language_name(&track.language)
+                    } else {
+                        track.label.clone()
+                    };
+                    chosen = Some((language, label));
+                    break;
+                }
+            }
+            match chosen {
+                Some(value) => {
+                    session.subtitle = index as usize;
+                    value
+                }
+                None => return,
+            }
+        }
+    };
+
+    log::info!("subtitles: {label}");
+    bridge::set_subtitle_language(&language);
+    let index = index.max(0);
+    let label: SharedString = label.into();
+    let _ = ui.upgrade_in_event_loop(move |ui| {
+        ui.set_player_subtitle(index);
+        ui.set_player_subtitle_label(label);
+        ui.set_player_menu(0);
+    });
+}
+
+fn pick_quality(ui: &Weak<MainWindow>, index: i32) {
+    let height = {
+        let mut session = SESSION.lock().unwrap_or_else(|p| p.into_inner());
+        let Some(session) = session.as_mut() else { return };
+        let height = if index <= 0 {
+            0
+        } else {
+            session
+                .qualities
+                .get(index as usize - 1)
+                .copied()
+                .unwrap_or(0)
+        };
+        session.quality = index.max(0) as usize;
+        height
+    };
+
+    let cap = if height == 0 { AUTO_MAX_HEIGHT } else { height };
+    log::info!("quality: {cap}p cap");
+    bridge::set_max_video_height(cap);
+    let index = index.max(0);
+    let _ = ui.upgrade_in_event_loop(move |ui| {
+        ui.set_player_quality(index);
+        ui.set_player_menu(0);
+    });
+}
+
+/// Closes the current episode (marking it finished) and starts the next one.
+fn play_next(ui: &Weak<MainWindow>) {
+    let next = {
+        let session = SESSION.lock().unwrap_or_else(|p| p.into_inner());
+        session.as_ref().and_then(|session| session.target.next.clone())
+    };
+    let Some(next) = next else {
+        log::info!("no next episode");
+        return;
+    };
+    log::info!(
+        "advancing to S{}E{}",
+        next.season.unwrap_or(0),
+        next.episode.unwrap_or(0)
+    );
+    open_target(ui, *next, 0);
 }
 
 fn retry(ui: &Weak<MainWindow>) {
-    *SESSION.lock().unwrap_or_else(|poison| poison.into_inner()) = None;
+    *SESSION.lock().unwrap_or_else(|p| p.into_inner()) = None;
     OPEN.store(false, Ordering::Relaxed);
-    let _ = ui.upgrade_in_event_loop(|ui| {
-        ui.set_player_open(false);
-    });
-    log::info!("retry requested; close the player and tap Watch again");
+    let _ = ui.upgrade_in_event_loop(|ui| ui.set_player_open(false));
 }
 
 /// Bumped on every controls change, so a stale auto-hide task does nothing.
@@ -400,7 +830,6 @@ fn set_controls(ui: &MainWindow, visible: bool) {
         return;
     }
 
-    // Controls hide themselves after four seconds of playback (§10).
     let epoch = CONTROLS_EPOCH.load(Ordering::Relaxed);
     let weak = ui.as_weak();
     crate::app::runtime().spawn(async move {
@@ -409,7 +838,8 @@ fn set_controls(ui: &MainWindow, visible: bool) {
             return;
         }
         let _ = weak.upgrade_in_event_loop(move |ui| {
-            if is_open() && ui.get_player_playing() {
+            // Never hide the bars while a menu is open.
+            if is_open() && ui.get_player_playing() && ui.get_player_menu() == 0 {
                 ui.set_player_controls(false);
                 bridge::set_controls_visible(false);
                 CONTROLS_EPOCH.fetch_add(1, Ordering::Relaxed);
@@ -420,6 +850,11 @@ fn set_controls(ui: &MainWindow, visible: bool) {
 
 fn toggle_controls(ui: &Weak<MainWindow>) {
     if let Some(window) = ui.upgrade() {
+        // A tap closes an open menu first.
+        if window.get_player_menu() != 0 {
+            window.set_player_menu(0);
+            return;
+        }
         let visible = !window.get_player_controls();
         log::info!("controls {}", if visible { "shown" } else { "hidden" });
         set_controls(&window, visible);
@@ -438,8 +873,10 @@ fn toggle_lock(ui: &Weak<MainWindow>) {
 }
 
 fn close(ui: &Weak<MainWindow>) {
+    // Persist before tearing the player down: this is the "exit" save.
+    save_progress(true);
     OPEN.store(false, Ordering::Relaxed);
-    *SESSION.lock().unwrap_or_else(|poison| poison.into_inner()) = None;
+    *SESSION.lock().unwrap_or_else(|p| p.into_inner()) = None;
     CONTROLS_EPOCH.fetch_add(1, Ordering::Relaxed);
     bridge::release();
     let _ = ui.upgrade_in_event_loop(|ui| {
@@ -447,19 +884,21 @@ fn close(ui: &Weak<MainWindow>) {
         ui.set_player_playing(false);
         ui.set_player_loading(false);
         ui.set_player_error(SharedString::new());
+        ui.set_player_menu(0);
     });
+    refresh_rows();
 }
 
-/// Called once by `MainActivity.onCreate` with the `PlayerBridge` object, so
-/// native threads can reach it without `FindClass` (which only sees the
-/// bootstrap loader).
+// --------------------------------------------------------------- JNI ------
+
+/// Called once by `MainActivity.onCreate` with the `PlayerBridge` object.
 #[no_mangle]
 pub extern "system" fn Java_cc_swift_MainActivity_nativeInitPlayer(
     mut env: jni::JNIEnv,
     _this: jni::objects::JObject,
-    bridge: jni::objects::JObject,
+    bridge_object: jni::objects::JObject,
 ) {
-    bridge::init(&mut env, bridge);
+    bridge::init(&mut env, bridge_object);
 }
 
 /// Called by `PlayerBridge` for every player event.
@@ -473,24 +912,8 @@ pub extern "system" fn Java_cc_swift_PlayerBridge_nativeEvent(
     text: JString,
 ) {
     let message: String = env.get_string(&text).map(|s| s.into()).unwrap_or_default();
-    let Some(ui) = UI.get().cloned() else {
-        return;
-    };
+    let Some(ui) = UI.get().cloned() else { return };
     let _ = ui.upgrade_in_event_loop(move |ui| {
         handle_event(&ui, kind, a.max(0) as u64, b.max(0) as u64, message);
     });
-}
-
-/// Sources for the current session, kept for the Phase 5 menus.
-#[allow(dead_code)]
-pub fn current_media() -> Option<ResolvedMedia> {
-    SESSION
-        .lock()
-        .unwrap_or_else(|poison| poison.into_inner())
-        .as_ref()
-        .map(|session| ResolvedMedia {
-            response_id: String::new(),
-            sources: session.sources.clone(),
-            subtitles: Vec::new(),
-        })
 }

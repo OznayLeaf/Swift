@@ -24,6 +24,8 @@ export component MainWindow inherits Window {
     in-out property <string> engine-detail: "";
 
     // Catalog state, filled by src/catalog.rs.
+    in-out property <[CatalogRow]> movies-continue-rows;
+    in-out property <[CatalogRow]> tv-continue-rows;
     in-out property <[CatalogRow]> movies-rows;
     in-out property <HeroData> movies-hero;
     in-out property <bool> movies-loading: true;
@@ -77,6 +79,15 @@ export component MainWindow inherits Window {
     in-out property <float> player-duration: 0;
     in-out property <string> player-time-label: "";
     in-out property <bool> player-locked: false;
+    in-out property <bool> player-has-next: false;
+    in-out property <string> player-caption: "";
+    // 0 = no menu, 1 = subtitles, 2 = quality.
+    in-out property <int> player-menu: 0;
+    in-out property <[string]> player-subtitle-labels;
+    in-out property <string> player-subtitle-label: "Subtitles";
+    in-out property <int> player-subtitle: 0;
+    in-out property <[string]> player-quality-labels;
+    in-out property <int> player-quality: 0;
 
     callback player-close;
     callback player-toggle-play;
@@ -85,6 +96,10 @@ export component MainWindow inherits Window {
     callback player-retry;
     callback player-toggle-lock;
     callback player-toggle-controls;
+    callback player-open-menu(int);
+    callback player-pick-subtitle(int);
+    callback player-pick-quality(int);
+    callback player-next;
 
     VerticalLayout {
         // Keep the tab bar clear of the gesture bar, with a little breathing
@@ -96,6 +111,7 @@ export component MainWindow inherits Window {
 
             if root.current-tab == 0: MoviesPage {
                 rows: root.movies-rows;
+                continue-rows: root.movies-continue-rows;
                 hero: root.movies-hero;
                 loading: root.movies-loading;
                 error: root.movies-error;
@@ -104,6 +120,7 @@ export component MainWindow inherits Window {
             }
             if root.current-tab == 1: TvPage {
                 rows: root.tv-rows;
+                continue-rows: root.tv-continue-rows;
                 hero: root.tv-hero;
                 loading: root.tv-loading;
                 error: root.tv-error;
@@ -210,6 +227,14 @@ export component MainWindow inherits Window {
         duration: root.player-duration;
         time-label: root.player-time-label;
         locked: root.player-locked;
+        has-next: root.player-has-next;
+        caption: root.player-caption;
+        menu: root.player-menu;
+        subtitle-labels: root.player-subtitle-labels;
+        subtitle-label: root.player-subtitle-label;
+        subtitle: root.player-subtitle;
+        quality-labels: root.player-quality-labels;
+        quality: root.player-quality;
 
         close => { root.player-close(); }
         toggle-play => { root.player-toggle-play(); }
@@ -217,5 +242,9 @@ export component MainWindow inherits Window {
         skip(delta) => { root.player-skip(delta); }
         toggle-controls => { root.player-toggle-controls(); }
         toggle-lock => { root.player-toggle-lock(); }
+        open-menu(which) => { root.player-open-menu(which); }
+        pick-subtitle(index) => { root.player-pick-subtitle(index); }
+        pick-quality(index) => { root.player-pick-quality(index); }
+        next-episode => { root.player-next(); }
     }
 }

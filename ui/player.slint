@@ -1,5 +1,35 @@
 import { Theme } from "theme.slint";
 
+// A small solid button: label plus an optional active tint.
+component BarButton inherits Rectangle {
+    in property <string> label;
+    in property <bool> active: false;
+    in property <bool> accent: false;
+    callback clicked;
+    height: 44px;
+    border-radius: 10px;
+    background: accent ? Theme.accent : (active ? Theme.accent : Theme.surface);
+
+    Text {
+        text: root.label;
+        color: root.accent || root.active ? #FFFFFF : Theme.text-primary;
+        font-size: 13px;
+        font-weight: Theme.weight-semibold;
+        horizontal-alignment: center;
+        vertical-alignment: center;
+        width: 100%;
+        height: 100%;
+    }
+
+    // Explicit size: inside a plain Rectangle an unsized TouchArea is 0x0 and
+    // would let taps fall through to the page underneath.
+    TouchArea {
+        width: 100%;
+        height: 100%;
+        clicked => { root.clicked(); }
+    }
+}
+
 // Full-screen player (architecture.md §10).
 //
 // ExoPlayer's SurfaceView is composited above this window, so the page never
@@ -13,11 +43,20 @@ export component PlayerPage inherits Rectangle {
     in property <string> error: "";
     in property <bool> playing: false;
     in property <bool> buffering: false;
-    in property <bool> controls: true;
+    in-out property <bool> controls: true;
     in property <float> progress: 0;
     in property <float> duration: 0;
     in property <string> time-label: "";
     in property <bool> locked: false;
+    in property <bool> has-next: false;
+    in property <string> caption: "";
+    // 0 = no menu, 1 = subtitles, 2 = quality.
+    in property <int> menu: 0;
+    in property <[string]> subtitle-labels;
+    in property <string> subtitle-label: "Subtitles";
+    in property <int> subtitle: 0;
+    in property <[string]> quality-labels;
+    in property <int> quality: 0;
 
     callback close;
     callback toggle-play;
@@ -25,12 +64,16 @@ export component PlayerPage inherits Rectangle {
     callback skip(int);
     callback toggle-controls;
     callback toggle-lock;
+    callback open-menu(int);
+    callback pick-subtitle(int);
+    callback pick-quality(int);
+    callback next-episode;
 
     background: #000000;
 
     // Taps on the picture show or hide the controls. Input reaches the Slint
     // window even over the video surface, because the native window owns the
-    // input queue. The bars below are later siblings, so they win over this.
+    // input queue. Later siblings win over this one.
     TouchArea {
         clicked => { root.toggle-controls(); }
     }
@@ -65,6 +108,8 @@ export component PlayerPage inherits Rectangle {
                 }
 
                 TouchArea {
+                    width: 100%;
+                    height: 100%;
                     clicked => { root.close(); }
                 }
             }
@@ -89,11 +134,11 @@ export component PlayerPage inherits Rectangle {
         }
     }
 
-    // Bottom bar: transport, timer, seek bar.
+    // Bottom bar: transport, timer, seek bar, and the three menus.
     if root.controls : Rectangle {
         y: root.height - self.height;
         width: 100%;
-        height: 104px + Theme.safe-bottom;
+        height: 132px + Theme.safe-bottom;
         background: #000000;
 
         HorizontalLayout {
@@ -103,58 +148,23 @@ export component PlayerPage inherits Rectangle {
             height: 44px;
             spacing: Theme.space-2;
 
-            Rectangle {
+            BarButton {
+                label: "\u{2212}10";
                 width: 56px;
-                height: 44px;
-                border-radius: 10px;
-                background: Theme.surface;
-                Text {
-                    text: "\u{2212}10";
-                    color: Theme.text-primary;
-                    font-size: 14px;
-                    font-weight: Theme.weight-semibold;
-                    horizontal-alignment: center;
-                    vertical-alignment: center;
-                    width: 100%;
-                    height: 100%;
-                }
-                TouchArea { clicked => { root.skip(-10000); } }
+                clicked => { root.skip(-10000); }
             }
 
-            Rectangle {
+            BarButton {
+                label: root.playing ? "\u{2016}\u{2016}\u{FE0E}" : "\u{25B6}\u{FE0E}";
+                accent: true;
                 width: 64px;
-                height: 44px;
-                border-radius: 10px;
-                background: Theme.accent;
-                Text {
-                    // Text presentation (VS15), so the glyph never turns into an emoji.
-                    text: root.playing ? "\u{2016}\u{2016}\u{FE0E}" : "\u{25B6}\u{FE0E}";
-                    color: #FFFFFF;
-                    font-size: root.playing ? 18px : 20px;
-                    horizontal-alignment: center;
-                    vertical-alignment: center;
-                    width: 100%;
-                    height: 100%;
-                }
-                TouchArea { clicked => { root.toggle-play(); } }
+                clicked => { root.toggle-play(); }
             }
 
-            Rectangle {
+            BarButton {
+                label: "+10";
                 width: 56px;
-                height: 44px;
-                border-radius: 10px;
-                background: Theme.surface;
-                Text {
-                    text: "+10";
-                    color: Theme.text-primary;
-                    font-size: 14px;
-                    font-weight: Theme.weight-semibold;
-                    horizontal-alignment: center;
-                    vertical-alignment: center;
-                    width: 100%;
-                    height: 100%;
-                }
-                TouchArea { clicked => { root.skip(10000); } }
+                clicked => { root.skip(10000); }
             }
 
             Text {
@@ -167,22 +177,11 @@ export component PlayerPage inherits Rectangle {
                 overflow: elide;
             }
 
-            lock := Rectangle {
-                width: 56px;
-                height: 44px;
-                border-radius: 10px;
-                background: root.locked ? Theme.accent : Theme.surface;
-                Text {
-                    text: "Lock";
-                    color: root.locked ? #FFFFFF : Theme.text-secondary;
-                    font-size: 12px;
-                    font-weight: Theme.weight-semibold;
-                    horizontal-alignment: center;
-                    vertical-alignment: center;
-                    width: 100%;
-                    height: 100%;
-                }
-                TouchArea { clicked => { root.toggle-lock(); } }
+            BarButton {
+                label: root.locked ? "Locked" : "Lock";
+                active: root.locked;
+                width: 64px;
+                clicked => { root.toggle-lock(); }
             }
         }
 
@@ -217,6 +216,141 @@ export component PlayerPage inherits Rectangle {
                 clicked => { root.seek(self.mouse-x / self.width); }
                 moved => { root.seek(self.mouse-x / self.width); }
             }
+        }
+
+        // Menus row
+        HorizontalLayout {
+            y: 76px;
+            x: Theme.safe-left + Theme.space-4;
+            width: root.width - Theme.safe-left - Theme.safe-right - Theme.space-4 * 2;
+            height: 44px;
+            spacing: Theme.space-2;
+
+            BarButton {
+                label: root.subtitle-label;
+                active: root.menu == 1 || root.subtitle != 0;
+                width: 132px;
+                clicked => { root.open-menu(root.menu == 1 ? 0 : 1); }
+            }
+
+            BarButton {
+                label: "Quality";
+                active: root.menu == 2 || root.quality != 0;
+                width: 104px;
+                clicked => { root.open-menu(root.menu == 2 ? 0 : 2); }
+            }
+
+            if root.has-next : BarButton {
+                label: "Next Episode";
+                accent: true;
+                width: 148px;
+                clicked => { root.next-episode(); }
+            }
+
+            Rectangle {
+                horizontal-stretch: 1;
+                background: transparent;
+            }
+        }
+    }
+
+    // Solid sheets for the two menus, above the bar (§10). The panel is sized
+    // from the number of options, so nothing is clipped.
+    if root.menu != 0 : Rectangle {
+        y: root.height - self.height - 132px - Theme.safe-bottom;
+        width: 100%;
+        height: (root.menu == 1 ? root.subtitle-labels.length : root.quality-labels.length) * 48px + 64px;
+        background: #000000;
+
+        VerticalLayout {
+            padding-left: Theme.safe-left + Theme.space-4;
+            padding-right: Theme.safe-right + Theme.space-4;
+            padding-top: Theme.space-2;
+            padding-bottom: Theme.space-2;
+            spacing: 2px;
+
+            Text {
+                text: root.menu == 1 ? "Subtitles" : "Quality";
+                color: Theme.text-secondary;
+                font-size: Theme.font-caption;
+                font-weight: Theme.weight-semibold;
+                height: 28px;
+            }
+
+            if root.menu == 1 : VerticalLayout {
+                spacing: 2px;
+                for label[index] in root.subtitle-labels : Rectangle {
+                    height: 44px;
+                    border-radius: 10px;
+                    background: root.subtitle == index ? Theme.surface-elevated : transparent;
+
+                    Text {
+                        x: Theme.space-3;
+                        text: label;
+                        color: root.subtitle == index ? Theme.accent : Theme.text-primary;
+                        font-size: Theme.font-body;
+                        font-weight: root.subtitle == index ? Theme.weight-semibold : Theme.weight-regular;
+                        vertical-alignment: center;
+                        width: parent.width - Theme.space-4;
+                        height: 100%;
+                    }
+
+                    TouchArea {
+                        width: 100%;
+                        height: 100%;
+                        clicked => { root.pick-subtitle(index); }
+                    }
+                }
+            }
+
+            if root.menu == 2 : VerticalLayout {
+                spacing: 2px;
+                for label[index] in root.quality-labels : Rectangle {
+                    height: 44px;
+                    border-radius: 10px;
+                    background: root.quality == index ? Theme.surface-elevated : transparent;
+
+                    Text {
+                        x: Theme.space-3;
+                        text: label;
+                        color: root.quality == index ? Theme.accent : Theme.text-primary;
+                        font-size: Theme.font-body;
+                        font-weight: root.quality == index ? Theme.weight-semibold : Theme.weight-regular;
+                        vertical-alignment: center;
+                        width: parent.width - Theme.space-4;
+                        height: 100%;
+                    }
+
+                    TouchArea {
+                        width: 100%;
+                        height: 100%;
+                        clicked => { root.pick-quality(index); }
+                    }
+                }
+            }
+        }
+    }
+
+    // Captions: a solid strip under the picture, above the bar (D34). The video
+    // surface is a layer above this window, so nothing drawn over the video
+    // rectangle would ever be seen.
+    if root.caption != "" : Rectangle {
+        y: root.height - self.height - (root.controls ? 132px + Theme.safe-bottom : 0px);
+        width: 100%;
+        height: 40px;
+        background: #000000;
+
+        Text {
+            x: Theme.safe-left + Theme.space-4;
+            width: parent.width - Theme.safe-left - Theme.safe-right - Theme.space-4 * 2;
+            height: 100%;
+            text: root.caption;
+            color: #FFFFFF;
+            font-size: 14px;
+            horizontal-alignment: center;
+            vertical-alignment: center;
+            wrap: word-wrap;
+            overflow: elide;
         }
     }
 

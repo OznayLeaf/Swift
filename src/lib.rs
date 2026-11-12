@@ -3,6 +3,7 @@ slint::include_modules!();
 mod app;
 mod catalog;
 mod cinepro;
+mod continue_watching;
 mod detail;
 mod engine;
 mod images;

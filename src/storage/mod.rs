@@ -4,6 +4,7 @@
 //! (temp file + rename) and is flushed on a short debounce so a burst of edits
 //! never writes repeatedly. Data is loaded once at startup and kept in memory.
 
+pub mod progress;
 pub mod watch_later;
 
 use std::path::{Path, PathBuf};

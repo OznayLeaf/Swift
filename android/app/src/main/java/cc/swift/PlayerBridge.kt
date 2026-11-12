@@ -1,6 +1,7 @@
 package cc.swift
 
 import android.app.Activity
+import android.content.Context
 import android.content.pm.ActivityInfo
 import android.content.res.Configuration
 import android.graphics.Color
@@ -17,24 +18,34 @@ import android.view.WindowManager
 import android.widget.FrameLayout
 import androidx.media3.common.AudioAttributes
 import androidx.media3.common.C
+import androidx.media3.common.text.Cue
+import androidx.media3.common.text.CueGroup
 import androidx.media3.common.MediaItem
 import androidx.media3.common.PlaybackException
 import androidx.media3.common.Player
+import androidx.media3.common.Tracks
 import androidx.media3.common.VideoSize
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.datasource.DefaultHttpDataSource
 import androidx.media3.datasource.ResolvingDataSource
 import androidx.media3.exoplayer.DefaultLoadControl
+import androidx.media3.exoplayer.DefaultRenderersFactory
+import androidx.media3.exoplayer.Renderer
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.exoplayer.hls.HlsMediaSource
+import androidx.media3.exoplayer.source.MergingMediaSource
 import androidx.media3.exoplayer.source.ProgressiveMediaSource
+import androidx.media3.exoplayer.source.SingleSampleMediaSource
+import androidx.media3.exoplayer.text.TextOutput
+import androidx.media3.exoplayer.text.TextRenderer
+import org.json.JSONArray
 
 /**
  * Thin Android helper (architecture.md §3, §10): the only place that touches
- * ExoPlayer. Rust owns every decision — which source to play, when to fall back
- * to the next one, what the UI shows — and calls in over JNI. This class only
- * keeps a SurfaceView, drives the player and reports state back through one
- * native callback.
+ * ExoPlayer. Rust owns every decision — which source plays, which subtitle is
+ * on, how the picture is capped, when to advance to the next episode — and
+ * calls in over JNI. This class keeps the SurfaceView, drives the player and
+ * reports state back through one native callback.
  *
  * The per-launch engine token is attached **only** to loopback requests, so a
  * direct third-party stream never sees it (D8).
@@ -46,7 +57,7 @@ object PlayerBridge {
     private const val USER_AGENT =
         "Mozilla/5.0 (Linux; Android 14; Swift) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0 Mobile Safari/537.36"
 
-    // Event kinds shared with src/player/bridge.rs.
+    // Event kinds shared with src/player/mod.rs.
     private const val EVENT_READY = 0
     private const val EVENT_TICK = 1
     private const val EVENT_BUFFERING = 2
@@ -54,10 +65,15 @@ object PlayerBridge {
     private const val EVENT_ENDED = 4
     private const val EVENT_ERROR = 5
     private const val EVENT_VIDEO_SIZE = 6
+    private const val EVENT_TRACKS = 7
+    private const val EVENT_CUES = 8
 
     private val handler = Handler(Looper.getMainLooper())
     private var activity: Activity? = null
     private var player: ExoPlayer? = null
+    // The picture is a SurfaceView layer above the window; captions therefore
+    // travel to Slint as text and are drawn in a solid strip below the picture
+    // (D34).
     private var surfaceView: SurfaceView? = null
     private var ticker: Runnable? = null
     private var videoWidth = 0
@@ -68,21 +84,20 @@ object PlayerBridge {
     // Reserved control bars on the Slint player page, in dp. Both sides agree on
     // these numbers: Slint lays the bars out, Kotlin keeps the video out of them.
     private const val TOP_BAR_DP = 56f
-    private const val BOTTOM_BAR_DP = 104f
+    private const val BOTTOM_BAR_DP = 132f
+    // Caption strip drawn by Slint just above the bottom bar (D34).
+    private const val CAPTION_DP = 40f
 
-    
     fun attach(activity: Activity) {
         this.activity = activity
     }
 
     /** Called from Rust on a worker thread; everything here hops to the main thread. */
-    
-    fun prepare(url: String, isHls: Boolean, startMs: Long, token: String) {
-        handler.post { prepareInternal(url, isHls, startMs, token) }
+    fun prepare(url: String, isHls: Boolean, startMs: Long, token: String, subtitlesJson: String) {
+        handler.post { prepareInternal(url, isHls, startMs, token, subtitlesJson) }
     }
 
-    
-        // Block bodies, so the JNI signature stays `()V` for every call from Rust.
+    // Block bodies, so the JNI signature stays `()V` for every call from Rust.
     fun play() {
         handler.post { player?.play() }
     }
@@ -98,7 +113,6 @@ object PlayerBridge {
     }
 
     /** 0 = Auto. Constrains the video track height without restarting playback. */
-    
     fun setMaxVideoHeight(height: Int) {
         handler.post {
             val p = player ?: return@post
@@ -109,8 +123,22 @@ object PlayerBridge {
         }
     }
 
-    /** Locks to the orientation the device is in now, or releases the lock. */
-    
+    /** Empty string turns subtitles off; otherwise the preferred language. */
+    fun setSubtitleLanguage(language: String) {
+        handler.post {
+            val p = player ?: return@post
+            val builder = p.trackSelectionParameters.buildUpon()
+            if (language.isEmpty()) {
+                builder.setTrackTypeDisabled(C.TRACK_TYPE_TEXT, true)
+            } else {
+                builder.setTrackTypeDisabled(C.TRACK_TYPE_TEXT, false)
+                    .setPreferredTextLanguage(language)
+                    .setSelectUndeterminedTextLanguage(true)
+            }
+            p.trackSelectionParameters = builder.build()
+        }
+    }
+
     fun setOrientationLocked(shouldLock: Boolean) {
         handler.post {
             val current = activity ?: return@post
@@ -126,22 +154,20 @@ object PlayerBridge {
         }
     }
 
-    
-        fun release() {
-        handler.post { releaseInternal() }
-    }
-
     /**
      * The video rect depends on whether the bars are up: with the controls
      * hidden the surface fills the window, so tapping the video is a real
      * "cinema mode" rather than an overlay over a frozen picture.
      */
     fun setControlsVisible(visible: Boolean) {
-        Log.i(TAG, "controls visible=$visible")
         handler.post {
             controlsVisible = visible
             activity?.let { layoutSurface(it) }
         }
+    }
+
+    fun release() {
+        handler.post { releaseInternal() }
     }
 
     /** Called by the activity when the app goes to the background. */
@@ -153,7 +179,13 @@ object PlayerBridge {
         }
     }
 
-    private fun prepareInternal(url: String, isHls: Boolean, startMs: Long, token: String) {
+    private fun prepareInternal(
+        url: String,
+        isHls: Boolean,
+        startMs: Long,
+        token: String,
+        subtitlesJson: String,
+    ) {
         val current = activity ?: run {
             emit(EVENT_ERROR, 0, 0, "no activity")
             return
@@ -176,12 +208,30 @@ object PlayerBridge {
             }
         }
 
-        // Small start buffer for a fast first frame, larger once playing.
+        // Fast first frame: start after a small buffer, then keep a lot.
         val loadControl = DefaultLoadControl.Builder()
-            .setBufferDurationsMs(12_000, 60_000, 1_000, 3_000)
+            .setBufferDurationsMs(8_000, 45_000, 700, 1_500)
+            .setPrioritizeTimeOverSizeThresholds(true)
             .build()
 
+        // Media3 1.11 disables the legacy text path, which is the only one that
+        // parses side-loaded WebVTT samples into cues (D34).
+        val renderersFactory = object : DefaultRenderersFactory(current) {
+            override fun buildTextRenderers(
+                context: Context,
+                output: TextOutput,
+                outputLooper: Looper,
+                extensionRendererMode: Int,
+                out: ArrayList<Renderer>,
+            ) {
+                val renderer = TextRenderer(output, outputLooper)
+                renderer.experimentalSetLegacyDecodingEnabled(true)
+                out.add(renderer)
+            }
+        }
+
         val exo = ExoPlayer.Builder(current)
+            .setRenderersFactory(renderersFactory)
             .setLoadControl(loadControl)
             .setSeekBackIncrementMs(10_000)
             .setSeekForwardIncrementMs(10_000)
@@ -195,11 +245,25 @@ object PlayerBridge {
             true,
         )
 
-        val item = MediaItem.fromUri(url)
-        val mediaSource = if (isHls) {
+        val item = MediaItem.Builder().setUri(url).build()
+        val subtitles = parseSubtitles(subtitlesJson)
+
+        val picture = if (isHls) {
             HlsMediaSource.Factory(dataSourceFactory).createMediaSource(item)
         } else {
             ProgressiveMediaSource.Factory(dataSourceFactory).createMediaSource(item)
+        }
+
+        // Side-loaded WebVTT tracks: an HLS source does not pick up the item's
+        // subtitle configurations, so they are merged in explicitly (D34).
+        val tracks = subtitles.map {
+            SingleSampleMediaSource.Factory(dataSourceFactory)
+                .createMediaSource(it, C.TIME_UNSET)
+        }
+        val mediaSource = if (tracks.isEmpty()) {
+            picture
+        } else {
+            MergingMediaSource(picture, *tracks.toTypedArray())
         }
 
         val surface = ensureSurface(current)
@@ -208,11 +272,7 @@ object PlayerBridge {
         exo.addListener(object : Player.Listener {
             override fun onPlaybackStateChanged(state: Int) {
                 when (state) {
-                    Player.STATE_READY -> {
-                        if (exo.playbackState == Player.STATE_READY) {
-                            emit(EVENT_READY, exo.duration.coerceAtLeast(0), 0, "")
-                        }
-                    }
+                    Player.STATE_READY -> emit(EVENT_READY, exo.duration.coerceAtLeast(0), 0, "")
                     Player.STATE_BUFFERING -> emit(EVENT_BUFFERING, 1, 0, "")
                     Player.STATE_ENDED -> {
                         emit(EVENT_ENDED, exo.currentPosition, exo.duration, "")
@@ -247,11 +307,40 @@ object PlayerBridge {
                 )
             }
 
+            override fun onCues(cueGroup: CueGroup) {
+                // Slint draws the caption text: it owns the only visible layer
+                // outside the video rectangle (D34).
+                val text = captionText(cueGroup.cues)
+                if (text.isNotEmpty()) Log.i(TAG, "cues: ${text.take(60)}")
+                emit(EVENT_CUES, 0, 0, text)
+            }
+
             override fun onVideoSizeChanged(size: VideoSize) {
                 videoWidth = size.width
                 videoHeight = size.height
                 emit(EVENT_VIDEO_SIZE, size.width.toLong(), size.height.toLong(), "")
                 layoutSurface(current)
+            }
+
+            override fun onTracksChanged(tracks: Tracks) {
+                // Report the video heights the stream offers, best first, plus
+                // the one currently selected, e.g. "1080,720,480|720".
+                val heights = sortedSetOf<Int>()
+                var selected = 0
+                for (group in tracks.groups) {
+                    if (group.type != C.TRACK_TYPE_VIDEO) continue
+                    for (index in 0 until group.length) {
+                        val format = group.getTrackFormat(index)
+                        if (format.height > 0) heights.add(format.height)
+                        if (group.isTrackSelected(index)) selected = format.height
+                    }
+                }
+                val list = heights.sortedDescending().joinToString(",")
+                val textGroups = tracks.groups.count {
+                    it.type == C.TRACK_TYPE_TEXT && it.isSelected
+                }
+                Log.i(TAG, "tracks: video=$list selected=$selected textGroups=$textGroups")
+                emit(EVENT_TRACKS, 0, 0, "$list|$selected")
             }
         })
 
@@ -264,6 +353,34 @@ object PlayerBridge {
         exo.playWhenReady = true
     }
 
+    private fun parseSubtitles(json: String): List<MediaItem.SubtitleConfiguration> {
+        if (json.isBlank()) return emptyList()
+        return try {
+            val array = JSONArray(json)
+            (0 until array.length()).mapNotNull { index ->
+                val entry = array.getJSONObject(index)
+                val url = entry.optString("url")
+                if (url.isBlank()) return@mapNotNull null
+                val language = entry.optString("language").ifBlank { "und" }
+                val label = entry.optString("label").ifBlank { language }
+                val mime = when {
+                    url.contains(".srt", true) -> "application/x-subrip"
+                    url.contains(".vtt", true) -> "text/vtt"
+                    else -> "text/vtt"
+                }
+                MediaItem.SubtitleConfiguration.Builder(android.net.Uri.parse(url))
+                    .setMimeType(mime)
+                    .setLanguage(language)
+                    .setLabel(label)
+                    .setSelectionFlags(C.SELECTION_FLAG_DEFAULT)
+                    .build()
+            }
+        } catch (error: Exception) {
+            Log.w(TAG, "could not parse subtitle list", error)
+            emptyList()
+        }
+    }
+
     private fun ensureSurface(activity: Activity): SurfaceView {
         surfaceView?.let { return it }
         val view = SurfaceView(activity)
@@ -274,7 +391,6 @@ object PlayerBridge {
         view.setZOrderOnTop(true)
         view.setBackgroundColor(Color.BLACK)
         view.holder.setFormat(android.graphics.PixelFormat.OPAQUE)
-        // Taps on the picture toggle the controls; Slint cannot see them.
         val root = activity.window.decorView as FrameLayout
         root.addView(
             view,
@@ -290,6 +406,12 @@ object PlayerBridge {
         surfaceView = view
         return view
     }
+
+    /** Plain text of the cues currently on screen, one per line. */
+    private fun captionText(cues: List<Cue>): String =
+        cues.mapNotNull { it.text?.toString()?.trim() }
+            .filter { it.isNotEmpty() }
+            .joinToString(" ")
 
     /**
      * Fits the video rectangle into the window, so letterboxing is exact and
@@ -313,7 +435,10 @@ object PlayerBridge {
         }
         val topPx = if (controlsVisible) ((TOP_BAR_DP * density).toInt() + (insets?.top ?: 0)) else 0
         val bottomPx =
-            if (controlsVisible) ((BOTTOM_BAR_DP * density).toInt() + (insets?.bottom ?: 0)) else 0
+            // The caption strip lives outside the picture either way, so the
+            // surface never sits on top of it.
+            (((if (controlsVisible) BOTTOM_BAR_DP else 0f) + CAPTION_DP) * density).toInt() +
+                (if (controlsVisible) insets?.bottom ?: 0 else 0)
         val availableWidth = containerWidth
         val availableHeight = (containerHeight - topPx - bottomPx).coerceAtLeast(1)
 
@@ -331,6 +456,8 @@ object PlayerBridge {
         params.topMargin = topPx + (availableHeight - height) / 2
         view.layoutParams = params
         view.visibility = View.VISIBLE
+
+
     }
 
     private fun startTicker(activity: Activity) {
@@ -406,8 +533,6 @@ object PlayerBridge {
     }
 
     /** Implemented in Rust (src/player/mod.rs). */
-    
     @JvmStatic
     private external fun nativeEvent(kind: Int, a: Long, b: Long, text: String)
-
 }

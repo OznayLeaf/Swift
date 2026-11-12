@@ -43,6 +43,8 @@ component ErrorBanner inherits Rectangle {
 export component CatalogPage inherits Rectangle {
     in property <string> title;
     in property <[CatalogRow]> rows;
+    // Continue Watching sits between the hero and the catalog rows (§15).
+    in property <[CatalogRow]> continue-rows;
     in property <HeroData> hero;
     in property <bool> loading: true;
     in property <string> error;
@@ -77,6 +79,13 @@ export component CatalogPage inherits Rectangle {
                 data: root.hero;
             }
 
+            for row in root.continue-rows : RowView {
+                heading: row.heading;
+                items: row.items;
+                // Row 0 on the page is the Continue Watching shelf.
+                open(card) => { root.open(0, card); }
+            }
+
             if root.error != "" : HorizontalLayout {
                 padding-left: Theme.safe-left + Theme.space-4;
                 padding-right: Theme.safe-right + Theme.space-4;
@@ -99,7 +108,7 @@ export component CatalogPage inherits Rectangle {
             for row[i] in root.rows : RowView {
                 heading: row.heading;
                 items: row.items;
-                open(card) => { root.open(i, card); }
+                open(card) => { root.open(i + 1, card); }
             }
         }
     }
