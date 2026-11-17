@@ -362,10 +362,34 @@ exact-position resume, and — the user's priority — **faster start and less b
 A `TouchArea` inside a plain `Rectangle` is **0 × 0** unless it is given `width: 100%; height: 100%`.
 Every new button silently forwarded its taps to the full-page `TouchArea` underneath.
 
-### Not verified (blocked when the emulator went offline)
+### Follow-up pass (second session)
 
-- Caption text actually appearing on screen: the pipeline (menu → track selection → cue event →
-  Slint strip) is wired and `textGroups=1` is reported, but the last runs did not reach a frame with
-  dialogue, and one run ended in a 403 from the origin, so this must be re-checked on hardware.
-- Quality switching mid-playback and Next Episode auto-advance (wired, compiled, not exercised).
-- Row removal at 95 % (code path exists; not exercised).
+The emulator came back and the four loose ends were closed, plus two real bugs they exposed.
+
+| Check | Result |
+|---|---|
+| Subtitle menu → pick | `subtitles: Italian [Forced]`, cues decoded (`cues: IN UN TEMPO DI APPARENTE MAGIA...`), caption drawn in the strip under the picture |
+| Caption strip | Reads "BASATO SULL'ODISSEA DI OMERO" while the bars are up; nothing over the video rectangle |
+| Quality menu | Sheet lists `Auto / 720p / 480p`, picking 720p logs `quality: 720p cap` and re-applies the track cap without restarting playback |
+| Next Episode button | `advancing to S1E2`, then a fresh resolve, first frame in 1.7 s, English cues on the next episode |
+| 95 % removal | Seek to 98 % → `finished The Odyssey at 98%`, entry dropped, Continue Watching row gone from Movies on Back |
+| Cold start again | Engine ready 1.1 s after launch; resumed TV episode at 161.6 s, first frame 2.8 s |
+
+**Bugs found and fixed in this pass**
+
+1. Subtitles played by default while the menu said **Off**: a side-loaded track carries
+   `SELECTION_FLAG_DEFAULT`, so ExoPlayer selected it before Rust had a say. The language choice
+   (empty = Off) is now applied right after every `prepare`, and the menu reflects it.
+2. That choice is remembered for the rest of the session, so the next episode keeps the language —
+   `subtitles at open: remembered "und" -> menu index Some(1)`. It is deliberately not persisted
+   across launches: a new session starts with subtitles off.
+3. Parking at the end of a finished film rewrote the store every 5 s (`finished … at 98%` repeating).
+   A single `FINISHED` guard now drops the entry once.
+4. `EVENT_CUES` left stale text on the next title; `open_target` and `close` clear it.
+
+### Not verified
+
+- Real-hardware frame rate and memory after the caption strip and the larger bottom bar; the
+  emulator runs software GL.
+- Two-rendition switching on a stream that actually offers more than the ABR picks on its own; the
+  cap is applied and logged, but this title settles on 480p regardless.

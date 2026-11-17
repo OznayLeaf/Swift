@@ -136,6 +136,39 @@ const EVENT_ERROR: i32 = 5;
 const EVENT_TRACKS: i32 = 7;
 const EVENT_CUES: i32 = 8;
 
+/// Language picked in the subtitle menu, remembered for the next episode
+/// (empty = Off). Not persisted across launches.
+static SUBTITLE_CHOICE: OnceLock<Mutex<String>> = OnceLock::new();
+
+fn subtitle_choice() -> &'static Mutex<String> {
+    SUBTITLE_CHOICE.get_or_init(|| Mutex::new(String::new()))
+}
+
+/// Menu index of `language` in `tracks`, or None when it is Off/absent.
+fn subtitle_index(tracks: &[SubtitleTrack], language: &str) -> Option<usize> {
+    if language.is_empty() {
+        return None;
+    }
+    let mut index = 0;
+    let mut seen: Vec<String> = Vec::new();
+    for track in tracks {
+        let code = if track.language.is_empty() {
+            "und".to_string()
+        } else {
+            track.language.clone()
+        };
+        if seen.contains(&code) {
+            continue;
+        }
+        seen.push(code.clone());
+        index += 1;
+        if code == language {
+            return Some(index);
+        }
+    }
+    None
+}
+
 pub fn is_open() -> bool {
     OPEN.load(Ordering::Relaxed)
 }
@@ -185,6 +218,7 @@ pub fn start(ui: &MainWindow) {
     ui.on_player_open_menu({
         let weak = weak.clone();
         move |menu| {
+            log::debug!("menu: {menu}");
             let _ = weak.upgrade_in_event_loop(move |ui| ui.set_player_menu(menu));
         }
     });
@@ -259,6 +293,7 @@ pub fn open_target(ui: &Weak<MainWindow>, target: Target, start_ms: u64) {
             "0:00".into()
         });
         ui.set_player_has_next(has_next);
+        ui.set_player_caption(SharedString::new());
         ui.set_player_subtitle_labels(ModelRc::new(VecModel::from(Vec::<SharedString>::new())));
         ui.set_player_subtitle_label("Subtitles".into());
         ui.set_player_subtitle(0);
@@ -302,9 +337,32 @@ pub fn open_target(ui: &Weak<MainWindow>, target: Target, start_ms: u64) {
                 });
 
                 let labels = subtitle_labels(&subtitles);
+                let remembered = subtitle_choice()
+                    .lock()
+                    .unwrap_or_else(|p| p.into_inner())
+                    .clone();
+                let chosen = subtitle_index(&subtitles, &remembered);
+                log::info!(
+                    "subtitles at open: remembered {:?} -> menu index {:?} of {}",
+                    remembered,
+                    chosen,
+                    labels.len()
+                );
+                let chosen_label: SharedString = chosen
+                    .and_then(|index| labels.get(index).cloned())
+                    .unwrap_or_else(|| "Subtitles".into());
+                let subtitle_index = chosen.unwrap_or(0);
+                {
+                    let mut session = SESSION.lock().unwrap_or_else(|p| p.into_inner());
+                    if let Some(session) = session.as_mut() {
+                        session.subtitle = subtitle_index;
+                    }
+                }
                 let ui_for_labels = weak.clone();
                 let _ = ui_for_labels.upgrade_in_event_loop(move |ui| {
                     ui.set_player_subtitle_labels(ModelRc::new(VecModel::from(labels)));
+                    ui.set_player_subtitle(subtitle_index as i32);
+                    ui.set_player_subtitle_label(chosen_label);
                     ui.set_player_has_next(has_next);
                 });
 
@@ -456,6 +514,13 @@ fn prepare_current(start_ms: u64) {
     );
     bridge::prepare(&payload.0, payload.1, start_ms, &payload.2, &payload.3);
     bridge::set_max_video_height(AUTO_MAX_HEIGHT);
+    // A track is auto-selected while the menu says Off unless we say otherwise,
+    // and the language picked for the previous episode carries over.
+    let language = subtitle_choice()
+        .lock()
+        .unwrap_or_else(|p| p.into_inner())
+        .clone();
+    bridge::set_subtitle_language(&language);
 }
 
 fn prepare_next_rank(reason: &str) {
@@ -496,6 +561,10 @@ fn fail(ui: &Weak<MainWindow>, message: &str) {
 
 // ------------------------------------------------------------ progress ------
 
+/// Title whose progress entry was already dropped, so parking at the end of a
+/// finished film does not rewrite the store every few seconds.
+static FINISHED: Mutex<Option<(u64, MediaKind)>> = Mutex::new(None);
+
 fn save_progress(force: bool) {
     let snapshot = {
         let session = SESSION.lock().unwrap_or_else(|p| p.into_inner());
@@ -522,10 +591,16 @@ fn save_progress(force: bool) {
     }
 
     let fraction = position as f32 / duration as f32;
+    let key = (target.id, target.kind);
+    let mut finished = FINISHED.lock().unwrap_or_else(|p| p.into_inner());
     if fraction >= 0.95 {
-        progress().remove(target.id, target.kind);
-        log::info!("finished {} at {}%", target.name, (fraction * 100.0) as u32);
+        if *finished != Some(key) {
+            progress().remove(target.id, target.kind);
+            log::info!("finished {} at {}%", target.name, (fraction * 100.0) as u32);
+            *finished = Some(key);
+        }
     } else if position > 3_000 {
+        *finished = None;
         progress().save(target.entry(position, duration));
     }
 }
@@ -758,6 +833,7 @@ fn pick_subtitle(ui: &Weak<MainWindow>, index: i32) {
     };
 
     log::info!("subtitles: {label}");
+    *subtitle_choice().lock().unwrap_or_else(|p| p.into_inner()) = language.clone();
     bridge::set_subtitle_language(&language);
     let index = index.max(0);
     let label: SharedString = label.into();
@@ -885,6 +961,7 @@ fn close(ui: &Weak<MainWindow>) {
         ui.set_player_loading(false);
         ui.set_player_error(SharedString::new());
         ui.set_player_menu(0);
+        ui.set_player_caption(SharedString::new());
     });
     refresh_rows();
 }
