@@ -1,8 +1,12 @@
 import { Theme } from "theme.slint";
 
-// A small solid button: label plus an optional active tint.
+// A small solid button: label or shape icon, plus an optional active tint.
+//
+// `icon` draws a vector shape instead of text: 0 = text, 1 = play, 2 = pause.
+// Shapes rather than glyphs, so the transport never falls back to an emoji font.
 component BarButton inherits Rectangle {
     in property <string> label;
+    in property <int> icon: 0;
     in property <bool> active: false;
     in property <bool> accent: false;
     callback clicked;
@@ -10,7 +14,7 @@ component BarButton inherits Rectangle {
     border-radius: 10px;
     background: accent ? Theme.accent : (active ? Theme.accent : Theme.surface);
 
-    Text {
+    if root.icon == 0 : Text {
         text: root.label;
         color: root.accent || root.active ? #FFFFFF : Theme.text-primary;
         font-size: 13px;
@@ -19,6 +23,26 @@ component BarButton inherits Rectangle {
         vertical-alignment: center;
         width: 100%;
         height: 100%;
+    }
+
+    // A play triangle, nudged right so it looks centred inside its box.
+    if root.icon == 1 : Path {
+        width: 14px;
+        height: 16px;
+        x: (parent.width - self.width) / 2 + 1px;
+        y: (parent.height - self.height) / 2;
+        commands: "M 0 0 L 14 8 L 0 16 Z";
+        fill: #FFFFFF;
+    }
+
+    // Two bars: the pause state.
+    if root.icon == 2 : Path {
+        width: 14px;
+        height: 16px;
+        x: (parent.width - self.width) / 2;
+        y: (parent.height - self.height) / 2;
+        commands: "M 0 0 L 5 0 L 5 16 L 0 16 Z M 9 0 L 14 0 L 14 16 L 9 16 Z";
+        fill: #FFFFFF;
     }
 
     // Explicit size: inside a plain Rectangle an unsized TouchArea is 0x0 and
@@ -155,7 +179,7 @@ export component PlayerPage inherits Rectangle {
             }
 
             BarButton {
-                label: root.playing ? "\u{2016}\u{2016}\u{FE0E}" : "\u{25B6}\u{FE0E}";
+                icon: root.playing ? 2 : 1;
                 accent: true;
                 width: 64px;
                 clicked => { root.toggle-play(); }
@@ -195,14 +219,16 @@ export component PlayerPage inherits Rectangle {
             background: #3A3A44;
 
             Rectangle {
+                x: 0;
                 width: parent.width * root.progress;
                 height: 100%;
                 border-radius: 2px;
                 background: Theme.accent;
             }
 
+            // The thumb stays inside the track at both ends.
             Rectangle {
-                x: parent.width * root.progress - self.width / 2;
+                x: max(0px, min(parent.width - self.width, parent.width * root.progress - self.width / 2));
                 width: 14px;
                 height: 14px;
                 y: -5px;
