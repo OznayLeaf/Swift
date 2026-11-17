@@ -1,74 +1,423 @@
 import { Theme } from "../theme.slint";
-import { PageScaffold } from "../components/page_scaffold.slint";
+import { Poster } from "../data.slint";
+import { GridCard } from "../components/poster_card.slint";
+import { LineIcon } from "../components/icons.slint";
+import { Chip } from "../components/chip.slint";
 
-// Discover keeps a real text field in Phase 1 so the soft-keyboard, IME inset
-// and font-rendering checks from §11 can be exercised on device.
-export component DiscoverPage inherits PageScaffold {
-    title: "Discover";
+// One filter group: a heading and a horizontally scrolling row of pills.
+component FilterStrip inherits VerticalLayout {
+    in property <string> heading;
+    in property <[string]> options;
+    in property <int> selected: 0;
+    in property <int> which: 0;
+    callback pick(int);
+
+    spacing: 8px;
+
+    Text {
+        text: root.heading;
+        color: Theme.text-secondary;
+        font-size: Theme.font-micro;
+        font-weight: Theme.weight-semibold;
+        letter-spacing: 1px;
+    }
+
+    flick := Flickable {
+        height: 36px;
+        content-width: content.preferred-width;
+        content-height: self.height;
+
+        content := HorizontalLayout {
+            spacing: 8px;
+
+            for option[index] in root.options : Chip {
+                label: option;
+                selected: index == root.selected;
+                clicked => { root.pick(index); }
+            }
+        }
+    }
+}
+
+// Discover: filter + search on top, then a two-column grid that keeps loading
+// the next page as the end comes into view.
+export component DiscoverPage inherits Rectangle {
     in-out property <string> query;
+    in property <[[Poster]]> rows;
+    in property <bool> loading: true;
+    in property <bool> has-more: false;
+    in property <string> error: "";
+    in property <int> filter-count: 0;
+    in property <bool> filter-open: false;
+
+    in-out property <int> kind: 0;
+    in-out property <int> genre: 0;
+    in-out property <int> year: 0;
+    in-out property <int> rating: 0;
+    in-out property <int> sort: 0;
+
+    in property <[string]> kind-labels;
+    in property <[string]> genre-labels;
+    in property <[string]> year-labels;
+    in property <[string]> rating-labels;
+    in property <[string]> sort-labels;
+
+    callback query-edited(string);
+    callback search-submitted;
+    callback more;
+    callback open-filter;
+    callback close-filter;
+    callback set-filter(int, int);
+    callback apply-filter;
+    callback reset-filter;
+    callback open(int, int);
+    callback retry;
+
+    background: Theme.bg;
+
+    property <float> enter: 0;
+    opacity: root.enter;
+    animate enter { duration: Theme.motion-slow; easing: ease-out; }
+
+    Timer {
+        interval: 16ms;
+        running: root.enter < 1;
+        triggered => { root.enter = 1; }
+    }
 
     VerticalLayout {
         spacing: Theme.space-4;
+        padding-top: Theme.safe-top + Theme.space-3;
 
-        Rectangle {
-            height: 44px;
-            border-radius: Theme.radius-card;
-            background: Theme.surface;
+        // Filter button, then the search field.
+        HorizontalLayout {
+            padding-left: Theme.safe-left + Theme.space-4;
+            padding-right: Theme.safe-right + Theme.space-4;
+            height: 46px;
+            spacing: Theme.space-2;
 
-            HorizontalLayout {
-                padding-left: Theme.space-3;
-                padding-right: Theme.space-3;
-                spacing: Theme.space-2;
+            filter-button := Rectangle {
+                width: 46px;
+                height: 46px;
+                border-radius: 23px;
+                background: root.filter-count > 0 ? #FFFFFF : Theme.surface;
 
-                Rectangle {
-                    width: 18px;
-
-                    Path {
-                        viewbox-width: 24;
-                        viewbox-height: 24;
-                        width: 18px;
-                        height: 18px;
-                        y: (parent.height - self.height) / 2;
-                        fill: transparent;
-                        stroke: Theme.text-secondary;
-                        stroke-width: 1.8px;
-                        commands: "M11 4 a7 7 0 1 0 0 14 a7 7 0 1 0 0 -14 z M16 16 l4 4";
-                    }
+                LineIcon {
+                    glyph: "M4 7 h9 M17 7 h3 M4 17 h4 M12 17 h8 M15 4.5 v5 M8 14.5 v5";
+                    tint: root.filter-count > 0 ? #000000 : Theme.text-primary;
+                    size: 20px;
+                    x: (parent.width - self.width) / 2;
+                    y: (parent.height - self.height) / 2;
                 }
 
-                Rectangle {
-                    horizontal-stretch: 1;
+                // A dot marks an active filter set.
+                if root.filter-count > 0 : Rectangle {
+                    width: 8px;
+                    height: 8px;
+                    border-radius: 4px;
+                    background: Theme.accent;
+                    x: parent.width - 11px;
+                    y: 6px;
+                }
 
-                    TextInput {
-                        text <=> root.query;
-                        color: Theme.text-primary;
-                        font-size: Theme.font-body;
-                        vertical-alignment: center;
-                        width: parent.width;
-                        height: parent.height;
+                TouchArea {
+                    width: 100%;
+                    height: 100%;
+                    clicked => { root.open-filter(); }
+                }
+            }
+
+            Rectangle {
+                horizontal-stretch: 1;
+                height: 46px;
+                border-radius: 23px;
+                background: Theme.surface;
+
+                HorizontalLayout {
+                    padding-left: Theme.space-4;
+                    padding-right: Theme.space-3;
+                    spacing: Theme.space-2;
+
+                    LineIcon {
+                        glyph: "M10.6 3 a7.6 7.6 0 1 0 0 15.2 a7.6 7.6 0 1 0 0 -15.2 Z M16.4 16.4 L21 21";
+                        tint: Theme.text-secondary;
+                        size: 19px;
+                        y: (parent.height - self.height) / 2;
                     }
 
-                    if root.query == "": Text {
-                        text: "Search movies and shows";
-                        color: Theme.text-secondary;
-                        font-size: Theme.font-body;
-                        vertical-alignment: center;
-                        width: parent.width;
-                        height: parent.height;
+                    Rectangle {
+                        horizontal-stretch: 1;
+
+                        TextInput {
+                            text <=> root.query;
+                            color: Theme.text-primary;
+                            font-size: 15px;
+                            vertical-alignment: center;
+                            width: parent.width;
+                            height: parent.height;
+                            single-line: true;
+                            edited => { root.query-edited(root.query); }
+                            accepted => { root.search-submitted(); }
+                        }
+
+                        if root.query == "" : Text {
+                            text: "Search movies and shows";
+                            color: Theme.text-secondary;
+                            font-size: 15px;
+                            vertical-alignment: center;
+                            width: parent.width;
+                            height: parent.height;
+                            overflow: elide;
+                        }
                     }
                 }
             }
         }
 
-        Text {
-            text: root.query == "" ? "Type to search. Results arrive with the catalog phase." : "Query: " + root.query;
-            color: Theme.text-secondary;
-            font-size: Theme.font-body;
-            wrap: word-wrap;
-        }
-
-        Rectangle {
+        flick := Flickable {
+            interactive: true;
             vertical-stretch: 1;
+            content-width: self.width;
+            content-height: grid.preferred-height + 48px;
+
+            // Ask for the next page before the end is actually reached.
+            changed content-y => {
+                if (root.has-more && !root.loading
+                    && flick.content-y + flick.height > flick.content-height - 800px) {
+                    root.more();
+                }
+            }
+
+            grid := VerticalLayout {
+                width: root.width;
+                padding-left: Theme.safe-left + Theme.space-4;
+                padding-right: Theme.safe-right + Theme.space-4;
+                padding-bottom: Theme.space-6;
+                spacing: Theme.space-4;
+
+                property <length> cell-width: (root.width - Theme.safe-left - Theme.safe-right
+                    - Theme.space-4 * 2 - Theme.space-3) / 2;
+
+                for row[ri] in root.rows : HorizontalLayout {
+                    spacing: Theme.space-3;
+                    alignment: start;
+
+                    for card[ci] in row : GridCard {
+                        data: card;
+                        card-width: grid.cell-width;
+                        clicked => { root.open(ri, ci); }
+                    }
+                }
+
+                if root.loading : Rectangle {
+                    height: 56px;
+                    background: transparent;
+
+                    Rectangle {
+                        width: 40px;
+                        height: 4px;
+                        x: (parent.width - self.width) / 2;
+                        y: 24px;
+                        border-radius: 2px;
+                        background: Theme.text-secondary;
+                        opacity: 0.4;
+                        animate opacity { duration: 700ms; easing: ease-in-out; }
+                    }
+                }
+
+                if root.error != "" : Rectangle {
+                    height: 90px;
+                    border-radius: Theme.radius-card;
+                    background: Theme.surface;
+
+                    Text {
+                        x: Theme.space-4;
+                        width: parent.width - Theme.space-4;
+                        text: root.error;
+                        color: Theme.text-secondary;
+                        font-size: Theme.font-caption;
+                        vertical-alignment: center;
+                        wrap: word-wrap;
+                    }
+
+                    TouchArea {
+                        width: 100%;
+                        height: 100%;
+                        clicked => { root.retry(); }
+                    }
+                }
+
+                if !root.loading && root.rows.length == 0 && root.error == "" : Rectangle {
+                    height: 160px;
+                    background: transparent;
+
+                    Text {
+                        text: root.query == "" ? "Nothing matches these filters." : "No results for \u{201c}" + root.query + "\u{201d}.";
+                        color: Theme.text-secondary;
+                        font-size: Theme.font-caption;
+                        width: 100%;
+                        height: 100%;
+                        horizontal-alignment: center;
+                        vertical-alignment: center;
+                        wrap: word-wrap;
+                    }
+                }
+            }
+        }
+    }
+
+    // Filter sheet: opaque, rounded on top, slides up from the bottom edge.
+    sheet := Rectangle {
+        y: root.filter-open ? root.height - self.height : root.height;
+        width: 100%;
+        height: min(parent.height * 0.78, 640px);
+        border-radius: Theme.radius-sheet;
+        background: Theme.surface-elevated;
+        visible: root.filter-open;
+
+        animate y { duration: Theme.motion-slow; easing: ease-out; }
+
+        VerticalLayout {
+            spacing: Theme.space-3;
+            padding-top: Theme.space-4;
+            padding-left: Theme.space-4;
+            padding-right: Theme.space-4;
+
+            HorizontalLayout {
+                height: 30px;
+
+                Text {
+                    text: "Filters";
+                    color: Theme.text-primary;
+                    font-size: Theme.font-title;
+                    font-weight: Theme.weight-bold;
+                    vertical-alignment: center;
+                    horizontal-stretch: 1;
+                }
+
+                close := Rectangle {
+                    width: 30px;
+                    height: 30px;
+                    border-radius: 15px;
+                    background: Theme.surface;
+
+                    LineIcon {
+                        glyph: "M6 6 L18 18 M18 6 L6 18";
+                        tint: Theme.text-primary;
+                        size: 14px;
+                        weight: 2px;
+                        x: (parent.width - self.width) / 2;
+                        y: (parent.height - self.height) / 2;
+                    }
+
+                    TouchArea {
+                        width: 100%;
+                        height: 100%;
+                        clicked => { root.close-filter(); }
+                    }
+                }
+            }
+
+            Flickable {
+                vertical-stretch: 1;
+                content-width: self.width;
+                content-height: options.preferred-height;
+
+                options := VerticalLayout {
+                    spacing: Theme.space-4;
+                    padding-bottom: Theme.space-4;
+
+                    FilterStrip {
+                        heading: "TYPE";
+                        options: root.kind-labels;
+                        selected: root.kind;
+                        which: 0;
+                        pick(value) => { root.set-filter(0, value); }
+                    }
+                    FilterStrip {
+                        heading: "GENRE";
+                        options: root.genre-labels;
+                        selected: root.genre;
+                        which: 1;
+                        pick(value) => { root.set-filter(1, value); }
+                    }
+                    FilterStrip {
+                        heading: "YEAR";
+                        options: root.year-labels;
+                        selected: root.year;
+                        which: 2;
+                        pick(value) => { root.set-filter(2, value); }
+                    }
+                    FilterStrip {
+                        heading: "RATING";
+                        options: root.rating-labels;
+                        selected: root.rating;
+                        which: 3;
+                        pick(value) => { root.set-filter(3, value); }
+                    }
+                    FilterStrip {
+                        heading: "SORT BY";
+                        options: root.sort-labels;
+                        selected: root.sort;
+                        which: 4;
+                        pick(value) => { root.set-filter(4, value); }
+                    }
+                }
+            }
+
+            HorizontalLayout {
+                spacing: Theme.space-3;
+                padding-bottom: Theme.space-4 + Theme.safe-bottom;
+                height: 52px;
+
+                reset := Rectangle {
+                    width: 108px;
+                    height: 48px;
+                    border-radius: Theme.radius-pill;
+                    background: Theme.surface;
+
+                    Text {
+                        text: "Reset";
+                        color: Theme.text-primary;
+                        font-size: Theme.font-body;
+                        font-weight: Theme.weight-semibold;
+                        width: 100%;
+                        height: 100%;
+                        horizontal-alignment: center;
+                        vertical-alignment: center;
+                    }
+
+                    TouchArea {
+                        width: 100%;
+                        height: 100%;
+                        clicked => { root.reset-filter(); }
+                    }
+                }
+
+                apply := Rectangle {
+                    horizontal-stretch: 1;
+                    height: 48px;
+                    border-radius: Theme.radius-pill;
+                    background: apply-touch.pressed ? #D9D9DE : #FFFFFF;
+
+                    Text {
+                        text: "Show results";
+                        color: #000000;
+                        font-size: Theme.font-body;
+                        font-weight: Theme.weight-semibold;
+                        width: 100%;
+                        height: 100%;
+                        horizontal-alignment: center;
+                        vertical-alignment: center;
+                    }
+
+                    apply-touch := TouchArea {
+                        width: 100%;
+                        height: 100%;
+                        clicked => { root.apply-filter(); }
+                    }
+                }
+            }
         }
     }
 }

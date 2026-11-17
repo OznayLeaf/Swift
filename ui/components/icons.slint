@@ -1,0 +1,46 @@
+import { Theme } from "../theme.slint";
+
+// Line icons on a 24×24 viewbox, drawn as paths so nothing depends on an emoji
+// or symbol font being present on the device.
+export component LineIcon inherits Path {
+    in property <string> glyph;
+    in-out property <color> tint: Theme.text-secondary;
+    in property <length> size: 24px;
+    in property <length> weight: 1.7px;
+
+    viewbox-width: 24;
+    viewbox-height: 24;
+    width: size;
+    height: size;
+    fill: transparent;
+    stroke: tint;
+    stroke-width: weight;
+    commands: glyph;
+}
+
+// Solid star, used next to a rating.
+export component Star inherits Path {
+    in property <color> tint: Theme.star;
+    in property <length> size: 12px;
+
+    viewbox-width: 24;
+    viewbox-height: 24;
+    width: size;
+    height: size;
+    fill: tint;
+    commands: "M12 2.5 L14.9 9 L22 9.8 L16.7 14.5 L18.2 21.5 L12 18 L5.8 21.5 L7.3 14.5 L2 9.8 L9.1 9 Z";
+}
+
+// Solid play triangle, nudged right so it looks optically centred.
+export component PlayTriangle inherits Path {
+    in property <color> tint: #000000;
+    in property <length> size: 13px;
+
+    viewbox-width: 14;
+    viewbox-height: 16;
+    width: size;
+    height: size * 16 / 14;
+    x: 1px;
+    fill: tint;
+    commands: "M 0 0 L 14 8 L 0 16 Z";
+}

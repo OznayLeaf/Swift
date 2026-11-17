@@ -90,6 +90,8 @@ impl Error {
 struct RawList {
     #[serde(default)]
     results: Vec<RawItem>,
+    #[serde(default)]
+    total_pages: u32,
 }
 
 #[derive(Debug, Deserialize)]
@@ -111,10 +113,18 @@ struct RawItem {
     release_date: Option<String>,
     #[serde(default)]
     first_air_date: Option<String>,
+    // search/multi answers with a mix; every other endpoint is single-kind.
+    #[serde(default)]
+    media_type: Option<String>,
 }
 
 impl RawItem {
     fn into_title(self, kind: MediaKind) -> Title {
+        let kind = match self.media_type.as_deref() {
+            Some("tv") => MediaKind::Tv,
+            Some("movie") => MediaKind::Movie,
+            _ => kind,
+        };
         let date = self
             .release_date
             .or(self.first_air_date)
@@ -156,13 +166,20 @@ fn tls_config() -> Result<rustls::ClientConfig, Error> {
 }
 
 fn parse_list(body: &str, kind: MediaKind) -> Result<Vec<Title>, Error> {
+    Ok(parse_paged(body, kind)?.0)
+}
+
+/// Titles plus the number of pages the query has, for the endless grid.
+fn parse_paged(body: &str, kind: MediaKind) -> Result<(Vec<Title>, u32), Error> {
     let raw: RawList = serde_json::from_str(body)?;
-    Ok(raw
+    let titles = raw
         .results
         .into_iter()
+        .filter(|item| item.media_type.as_deref() != Some("person"))
         .filter(|item| item.id != 0 && (item.poster_path.is_some() || item.backdrop_path.is_some()))
         .map(|item| item.into_title(kind))
-        .collect())
+        .collect();
+    Ok((titles, raw.total_pages))
 }
 
 pub struct Client {
@@ -237,6 +254,24 @@ impl Client {
         let titles = parse_list(&body, request.kind)?;
         self.remember(&key, &titles);
         Ok(titles)
+    }
+
+    /// One page of a list or search, plus how many pages exist. The page number
+    /// joins the cache key, so scrolling back never re-downloads.
+    pub async fn page(&self, request: &ListRequest, page: u32) -> Result<(Vec<Title>, u32), Error> {
+        let mut request = request.clone();
+        request
+            .params
+            .push(("page".to_string(), page.max(1).to_string()));
+        let key = request.cache_key();
+        let mut params: Vec<(&str, &str)> = vec![("include_adult", "false")];
+        for (name, value) in &request.params {
+            params.push((name.as_str(), value.as_str()));
+        }
+        let body = self
+            .fetch_body(&request.path, &params, &key, LIST_TTL)
+            .await?;
+        parse_paged(&body, request.kind)
     }
 
     /// GET with caching and retry; returns the raw body so both list and detail

@@ -393,3 +393,50 @@ The emulator came back and the four loose ends were closed, plus two real bugs t
   emulator runs software GL.
 - Two-rendition switching on a stream that actually offers more than the ABR picks on its own; the
   cap is applied and logged, but this title settles on 480p regardless.
+
+## Phase 6 — redsign, Discover, Settings
+
+The old five-tab shell (Movies, TV, Discover, Watch Later, Settings) is gone: three tabs now,
+matching the reference: **Home**, **Discover**, **Settings**. UI and data work were done together
+because every page changed shape.
+
+### Decisions
+
+- **D36 — one home surface.** Home is a feature banner plus Continue Watching, Suggested Movies,
+  Suggested TV Shows and Your Saved. The separate movies/TV pages and the Watch Later page are
+  deleted rather than hidden; their backends (row fetching, saved store, progress) are reused.
+- **D37 — heading-routed shelves.** Shelf taps carry the row heading, not its index, because rows
+  appear as their answers land and indices shift while loading.
+- **D38 — English audio by default.** Sources resolve with Italian audio first. The player now
+  applies `setPreferredAudioLanguage` from Settings (default English) to every prepare and reports
+  the stream's audio languages back for an **Audio** menu, so a title with both tracks starts in
+  English and can be switched on the fly.
+- **D39 — Discover is real.** Filter (type, genre, year, rating, sort) + search, both server-side,
+  with `certification_country`/`certification.lte` added whenever the mature filter is on. The grid
+  pages in through TMDb's `page` parameter and asks for the next page 800 dp before the end.
+- **D40 — model ownership.** Slint models are not `Send`, so every page keeps them on the UI thread
+  and only plain `Title`/`Entry` values cross thread boundaries. Reading a component property (or
+  upgrading its `Weak`) from a Tokio worker returns nothing useful, which is why the search debounce
+  now owns its snapshot in Rust state instead of reading `search-query` off-thread.
+- **D41 — motion that can be turned off.** Page fade-ins, shelf card reveals, banner crossfade and
+  pill transitions all read `Theme.motion-*`, and the Settings *Animations* switch sets it to 0 ms.
+
+### Verified on the emulator
+
+| Check | Result |
+|---|---|
+| Home | Banner rotates with dots; Continue Watching (S1E1 · 29 min left), Suggested Movies, Suggested TV Shows all painted with posters |
+| Save | Save on a detail screen logs `saved Heart of the Beast` and the **Your Saved** shelf appears on Home |
+| Discover grid | Two columns, poster + title + star rating + Movie/Show chip |
+| Filters | Sheet slides up, Movies + Comedy applied, grid reloads with Movie chips only; the filter button turns white with a dot |
+| Search | `discover reload: query "batman"` after the 320 ms debounce; scrolling pages past the first 20 results |
+| Detail | Backdrop, back/save circles, title, meta + PG-13 chip, overview, Play/Save pills, About/Episodes tabs, info rows, rating card |
+| Settings | Mature switch logs `mature content filter: true/false` and reloads Home + Discover; Audio picker shows Auto/English/… with English selected; engine row reads Ready · 12 providers |
+| Audio | Player Audio menu lists `Italian (it)` and `English (en)` with **English selected** on a dual-audio stream |
+
+### Known gaps
+
+- Some catalogue titles fail to resolve (`Could not reach the engine: HTTP 400 Bad Request`) — a
+  provider-side miss for that title, shown as a retryable player error.
+- The detail screen has About and Episodes tabs only: TMDb would need a credits request for a Cast
+  tab and a recommendations request for Similar, and neither is wired yet.

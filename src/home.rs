@@ -1,0 +1,439 @@
+//! The Home page: the featured carousel and the suggestion shelves.
+//!
+//! Continue Watching owns its own row (`continue_watching.rs`) and the saved
+//! titles come straight from the Watch Later store, so this module only has to
+//! fetch the featured slides and the two suggestion shelves. TMDb's disk cache
+//! answers instantly on a warm start, so the page paints before the network is
+//! touched.
+//!
+//! Row taps are routed by heading, not index: rows appear as their answers land
+//! and an index would then point at a different shelf.
+//!
+//! Slint models are not `Send`, so they live in a thread-local that is only
+//! ever touched from closures running on the UI thread; plain `Title`s travel
+//! between the network tasks and the UI.
+
+use std::cell::RefCell;
+use std::sync::Arc;
+
+use slint::{ComponentHandle, Image, Model, ModelRc, SharedString, VecModel, Weak};
+use tokio::sync::Semaphore;
+
+use crate::cards;
+use crate::models::{MediaKind, Title};
+use crate::tmdb::{self, ListRequest};
+use crate::{CatalogRow, HeroData, MainWindow, Poster};
+
+const ROW_LIMIT: usize = 14;
+const HERO_COUNT: usize = 5;
+const POSTER_CONCURRENCY: usize = 4;
+
+const SAVED_HEADING: &str = "Your Saved";
+const MOVIES_HEADING: &str = "Suggested Movies";
+const TV_HEADING: &str = "Suggested TV Shows";
+
+struct RowData {
+    heading: &'static str,
+    titles: Vec<Title>,
+    items: ModelRc<Poster>,
+}
+
+impl RowData {
+    fn fill(&mut self, titles: Vec<Title>) {
+        let titles: Vec<Title> = titles.into_iter().take(ROW_LIMIT).collect();
+        let items: Vec<Poster> = titles.iter().map(cards::shelf_poster).collect();
+        self.titles = titles;
+        self.items = ModelRc::new(VecModel::from(items));
+    }
+}
+
+/// Certification ceiling used when the mature filter is on. TMDb applies it
+/// server-side, so paging and the home shelves stay consistent.
+pub fn certificate_params(kind: MediaKind) -> Vec<(String, String)> {
+    let ceiling = match kind {
+        MediaKind::Movie => "PG-13",
+        MediaKind::Tv => "TV-14",
+    };
+    vec![
+        ("certification_country".to_string(), "US".to_string()),
+        ("certification.lte".to_string(), ceiling.to_string()),
+    ]
+}
+
+/// A discover request that respects the mature filter.
+pub fn discover_request(
+    kind: MediaKind,
+    params: Vec<(String, String)>,
+    mature: bool,
+) -> ListRequest {
+    let mut params = params;
+    if mature {
+        params.extend(certificate_params(kind));
+    }
+    ListRequest {
+        kind,
+        path: match kind {
+            MediaKind::Movie => "discover/movie".to_string(),
+            MediaKind::Tv => "discover/tv".to_string(),
+        },
+        params,
+    }
+}
+
+thread_local! {
+    static HERO: RefCell<Vec<Title>> = const { RefCell::new(Vec::new()) };
+    static ROWS: RefCell<Vec<RowData>> = RefCell::new(vec![
+        RowData { heading: MOVIES_HEADING, titles: Vec::new(), items: ModelRc::new(VecModel::from(Vec::<Poster>::new())) },
+        RowData { heading: TV_HEADING, titles: Vec::new(), items: ModelRc::new(VecModel::from(Vec::<Poster>::new())) },
+        RowData { heading: SAVED_HEADING, titles: Vec::new(), items: ModelRc::new(VecModel::from(Vec::<Poster>::new())) },
+    ]);
+}
+
+pub fn start(ui: &MainWindow) {
+    crate::services::init();
+
+    let weak = ui.as_weak();
+    ui.on_home_retry({
+        let weak = weak.clone();
+        move || {
+            log::info!("home retry requested");
+            reload(&weak);
+        }
+    });
+
+    let weak_for_open = weak.clone();
+    ui.on_home_open(move |heading, card| {
+        let target = ROWS.with(|rows| {
+            let rows = rows.borrow();
+            let row = rows.iter().find(|row| row.heading == heading.as_str())?;
+            let title = row.titles.get(card as usize)?;
+            Some((title.id, title.kind))
+        });
+        if let Some((id, kind)) = target {
+            crate::detail::open(&weak_for_open, id, kind);
+        }
+    });
+
+    let weak_for_hero = weak.clone();
+    ui.on_home_hero_watch(move || {
+        let index = weak_for_hero
+            .upgrade()
+            .map(|ui| ui.get_home_hero_index().max(0) as usize)
+            .unwrap_or(0);
+        let target = HERO.with(|hero| {
+            let hero = hero.borrow();
+            hero.get(index)
+                .map(|title| (title.id, title.name.clone(), title.poster_path.clone()))
+        });
+        if let Some((id, name, poster)) = target {
+            crate::player::open_movie(&weak_for_hero, id, &name, poster);
+        }
+    });
+
+    let weak_for_hero_open = weak.clone();
+    ui.on_home_hero_open(move || {
+        let index = weak_for_hero_open
+            .upgrade()
+            .map(|ui| ui.get_home_hero_index().max(0) as usize)
+            .unwrap_or(0);
+        let target = HERO.with(|hero| {
+            let hero = hero.borrow();
+            hero.get(index).map(|title| (title.id, title.kind))
+        });
+        if let Some((id, kind)) = target {
+            crate::detail::open(&weak_for_hero_open, id, kind);
+        }
+    });
+
+    let weak_for_search = weak.clone();
+    ui.on_home_search(move || {
+        let _ = weak_for_search.upgrade_in_event_loop(|ui| {
+            ui.set_current_tab(1);
+        });
+    });
+
+    refresh_saved(&weak);
+    load(weak);
+}
+
+/// Rebuilds the saved shelf from the store.
+pub fn refresh_saved(ui: &Weak<MainWindow>) {
+    let entries = crate::storage::watch_later::store().items();
+
+    let entries_for_ui = entries.clone();
+    let ui_for_ui = ui.clone();
+    let _ = ui.upgrade_in_event_loop(move |ui| {
+        let titles: Vec<Title> = entries_for_ui.iter().map(|entry| entry.to_title()).collect();
+        ROWS.with(|rows| {
+            if let Some(row) = rows.borrow_mut().iter_mut().find(|row| row.heading == SAVED_HEADING) {
+                row.fill(titles);
+            }
+        });
+        publish(&ui);
+    });
+
+    let Some(loader) = crate::services::loader() else {
+        return;
+    };
+    for entry in entries {
+        let Some(path) = entry.poster_path.clone() else {
+            continue;
+        };
+        let url = tmdb::image_url(tmdb::POSTER_SIZE, &path);
+        let weak = ui.clone();
+        let loader = loader.clone();
+        let id = entry.id as i32;
+        crate::app::runtime().spawn(async move {
+            let Ok(decoded) = loader.load(&url, tmdb::POSTER_TARGET_WIDTH).await else {
+                return;
+            };
+            let _ = weak.upgrade_in_event_loop(move |ui| {
+                let image = decoded.to_slint_image();
+                patch_poster(&ui, SAVED_HEADING, id, image);
+            });
+        });
+    }
+}
+
+/// Publishes the shelf models from the thread-local state. UI thread only.
+fn publish(ui: &MainWindow) {
+    let rows: Vec<CatalogRow> = ROWS.with(|rows| {
+        rows.borrow()
+            .iter()
+            .filter(|row| !row.titles.is_empty())
+            .map(|row| CatalogRow {
+                heading: SharedString::from(row.heading),
+                items: row.items.clone(),
+            })
+            .collect()
+    });
+    ui.set_home_rows(ModelRc::new(VecModel::from(rows)));
+    ui.set_home_loading(false);
+}
+
+fn patch_poster(ui: &MainWindow, heading: &str, id: i32, image: Image) {
+    let rows = ui.get_home_rows();
+    for row_index in 0..rows.row_count() {
+        let Some(row) = rows.row_data(row_index) else { continue };
+        if row.heading.as_str() != heading {
+            continue;
+        }
+        let Some(items) = row.items.as_any().downcast_ref::<VecModel<Poster>>() else {
+            continue;
+        };
+        for card in 0..items.row_count() {
+            if let Some(mut poster) = items.row_data(card) {
+                if poster.id == id {
+                    poster.poster = image.clone();
+                    items.set_row_data(card, poster);
+                }
+            }
+        }
+    }
+}
+
+fn set_error(ui: &Weak<MainWindow>, message: &str) {
+    let message: SharedString = message.into();
+    let ui = ui.clone();
+    let _ = ui.upgrade_in_event_loop(move |ui| ui.set_home_error(message));
+}
+
+fn hero_requests(mature: bool) -> Vec<ListRequest> {
+    if mature {
+        vec![
+            discover_request(
+                MediaKind::Movie,
+                vec![("sort_by".into(), "popularity.desc".into())],
+                true,
+            ),
+            discover_request(
+                MediaKind::Tv,
+                vec![("sort_by".into(), "popularity.desc".into())],
+                true,
+            ),
+        ]
+    } else {
+        vec![
+            ListRequest::new(MediaKind::Movie, "trending/movie/week", &[]),
+            ListRequest::new(MediaKind::Tv, "trending/tv/week", &[]),
+        ]
+    }
+}
+
+/// Re-asks TMDb for every shelf, e.g. after the mature filter changed.
+pub fn reload(ui: &Weak<MainWindow>) {
+    load(ui.clone());
+}
+
+fn load(ui: Weak<MainWindow>) {
+    let (Some(client), Some(loader)) = (crate::services::client(), crate::services::loader()) else {
+        log::warn!("home asked to load before the client was ready");
+        return;
+    };
+    let mature = crate::storage::settings::block_mature();
+
+    // Featured slides.
+    {
+        let client = client.clone();
+        let ui = ui.clone();
+        let loader = loader.clone();
+        crate::app::runtime().spawn(async move {
+            let requests = hero_requests(mature);
+            let mut movies: Vec<Title> = Vec::new();
+            let mut shows: Vec<Title> = Vec::new();
+            for (index, request) in requests.iter().enumerate() {
+                match client.fetch(request).await {
+                    Ok(titles) => {
+                        if index == 0 {
+                            movies = titles;
+                        } else {
+                            shows = titles;
+                        }
+                    }
+                    Err(error) => log::warn!("featured row failed: {error}"),
+                }
+            }
+            let mut slides: Vec<Title> = Vec::new();
+            for index in 0..movies.len().max(shows.len()) {
+                if let Some(title) = movies.get(index) {
+                    slides.push(title.clone());
+                }
+                if let Some(title) = shows.get(index) {
+                    slides.push(title.clone());
+                }
+            }
+            slides.retain(|title| title.backdrop_path.is_some());
+            slides.truncate(HERO_COUNT);
+            if slides.is_empty() {
+                return;
+            }
+
+            let slides_for_ui = slides.clone();
+            let ui_for_ui = ui.clone();
+            let _ = ui.upgrade_in_event_loop(move |ui| {
+                let models: Vec<HeroData> = slides_for_ui
+                    .iter()
+                    .map(|title| HeroData {
+                        id: title.id as i32,
+                        kind: title.kind.code(),
+                        title: title.name.as_str().into(),
+                        meta: title.meta_line().into(),
+                        overview: title.overview.as_str().into(),
+                        backdrop: Image::default(),
+                    })
+                    .collect();
+                HERO.with(|hero| *hero.borrow_mut() = slides_for_ui.clone());
+                ui.set_home_hero(ModelRc::new(VecModel::from(models)));
+                ui.set_home_hero_index(0);
+                ui.set_home_loading(false);
+            });
+
+            // Backdrops, one request each.
+            for title in slides {
+                let Some(path) = title.backdrop_path.clone() else {
+                    continue;
+                };
+                let url = tmdb::image_url(tmdb::BACKDROP_SIZE, &path);
+                let weak = ui_for_ui.clone();
+                let loader = loader.clone();
+                let id = title.id as i32;
+                crate::app::runtime().spawn(async move {
+                    let Ok(decoded) = loader.load(&url, tmdb::BACKDROP_TARGET_WIDTH).await else {
+                        return;
+                    };
+                    let _ = weak.upgrade_in_event_loop(move |ui| {
+                        let image = decoded.to_slint_image();
+                        let hero = ui.get_home_hero();
+                        let Some(model) = hero.as_any().downcast_ref::<VecModel<HeroData>>() else {
+                            return;
+                        };
+                        for index in 0..model.row_count() {
+                            if let Some(mut slide) = model.row_data(index) {
+                                if slide.id == id {
+                                    slide.backdrop = image.clone();
+                                    model.set_row_data(index, slide);
+                                }
+                            }
+                        }
+                    });
+                });
+            }
+        });
+    }
+
+    // The two suggestion shelves.
+    let (movies, tv) = (
+        discover_request(
+            MediaKind::Movie,
+            vec![("sort_by".into(), "popularity.desc".into())],
+            mature,
+        ),
+        discover_request(
+            MediaKind::Tv,
+            vec![("sort_by".into(), "popularity.desc".into())],
+            mature,
+        ),
+    );
+    for (heading, request) in [(MOVIES_HEADING, movies), (TV_HEADING, tv)] {
+        let client = client.clone();
+        let loader = loader.clone();
+        let ui = ui.clone();
+        crate::app::runtime().spawn(async move {
+            let titles = match client.fetch(&request).await {
+                Ok(titles) => titles,
+                Err(error) => {
+                    log::warn!("{heading} failed: {error}");
+                    set_error(&ui, &error.user_message());
+                    return;
+                }
+            };
+            let titles_for_ui = titles.clone();
+            let ui_for_ui = ui.clone();
+            let _ = ui.upgrade_in_event_loop(move |ui| {
+                ROWS.with(|rows| {
+                    if let Some(row) =
+                        rows.borrow_mut().iter_mut().find(|row| row.heading == heading)
+                    {
+                        row.fill(titles_for_ui);
+                    }
+                });
+                publish(&ui);
+            });
+            load_posters(ui_for_ui, loader, heading, titles);
+        });
+    }
+}
+
+fn load_posters(
+    ui: Weak<MainWindow>,
+    loader: Arc<crate::images::Loader>,
+    heading: &'static str,
+    titles: Vec<Title>,
+) {
+    for title in titles {
+        let Some(path) = title.poster_path.clone() else {
+            continue;
+        };
+        let url = tmdb::image_url(tmdb::POSTER_SIZE, &path);
+        let weak = ui.clone();
+        let loader = loader.clone();
+        let id = title.id as i32;
+        crate::app::runtime().spawn(async move {
+            let Ok(_permit) = permits().acquire().await else {
+                return;
+            };
+            let Ok(decoded) = loader.load(&url, tmdb::POSTER_TARGET_WIDTH).await else {
+                return;
+            };
+            let _ = weak.upgrade_in_event_loop(move |ui| {
+                let image = decoded.to_slint_image();
+                patch_poster(&ui, heading, id, image);
+            });
+        });
+    }
+}
+
+fn permits() -> &'static Arc<Semaphore> {
+    static PERMITS: std::sync::OnceLock<Arc<Semaphore>> = std::sync::OnceLock::new();
+    PERMITS.get_or_init(|| Arc::new(Semaphore::new(POSTER_CONCURRENCY)))
+}

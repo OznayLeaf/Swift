@@ -1,23 +1,31 @@
-// Design tokens (architecture.md §11).
-// Solid surfaces only: no blur, no glass, no translucency. The single
-// permitted gradient is a backdrop image fading into the background colour.
+// Design tokens for the redesigned UI.
+//
+// Near-black canvas, one solid surface tone for cards and controls, white for
+// the primary action and a single blue accent. Solid surfaces only: no blur,
+// no glass. The only gradients are image treatments (a backdrop fading into the
+// canvas), never a translucent panel.
 export global Theme {
     in-out property <bool> dark: true;
+    // Set from the Settings screen; every animation below collapses to 0 when
+    // it is off.
+    in-out property <bool> animations: true;
 
     // Colors
-    out property <color> bg: dark ? #0B0B0F : #FFFFFF;
-    out property <color> surface: dark ? #16161C : #F2F2F7;
-    out property <color> surface-elevated: dark ? #212129 : #FFFFFF;
-    out property <color> separator: dark ? #2C2C35 : #E3E3E8;
-    out property <color> text-primary: dark ? #F5F5F7 : #0B0B0F;
-    out property <color> text-secondary: dark ? #9A9AA5 : #6C6C74;
+    out property <color> bg: dark ? #0A0A0C : #FFFFFF;
+    out property <color> surface: dark ? #16161B : #F2F2F7;
+    out property <color> surface-elevated: dark ? #23232B : #FFFFFF;
+    out property <color> separator: dark ? #26262E : #E3E3E8;
+    out property <color> text-primary: dark ? #FFFFFF : #0A0A0C;
+    out property <color> text-secondary: dark ? #9C9CA6 : #6C6C74;
     out property <color> accent: #0A84FF;
+    out property <color> star: #FFC83D;
     out property <color> destructive: #FF453A;
 
     // Radii
-    out property <length> radius-card: 14px;
-    out property <length> radius-sheet: 22px;
-    out property <length> radius-button: 14px;
+    out property <length> radius-card: 16px;
+    out property <length> radius-hero: 24px;
+    out property <length> radius-sheet: 26px;
+    out property <length> radius-button: 999px;
     out property <length> radius-pill: 999px;
 
     // Spacing scale
@@ -33,15 +41,17 @@ export global Theme {
     out property <length> font-title: 22px;
     out property <length> font-body: 16px;
     out property <length> font-caption: 13px;
+    out property <length> font-micro: 11px;
     out property <int> weight-bold: 700;
     out property <int> weight-semibold: 600;
     out property <int> weight-regular: 400;
 
     // Motion
-    out property <duration> motion-fast: 150ms;
-    out property <duration> motion-slow: 250ms;
+    out property <duration> motion-fast: animations ? 160ms : 0ms;
+    out property <duration> motion-slow: animations ? 260ms : 0ms;
+    out property <duration> motion-hero: animations ? 420ms : 0ms;
 
-    // Safe-area insets, fed from Android window insets (§11).
+    // Safe-area insets, fed from Android window insets.
     in-out property <length> safe-top: 0px;
     in-out property <length> safe-bottom: 0px;
     in-out property <length> safe-left: 0px;

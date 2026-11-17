@@ -1,0 +1,190 @@
+import { Theme } from "../theme.slint";
+import { CatalogRow, HeroData } from "../data.slint";
+import { HeroCard } from "../components/hero_card.slint";
+import { RowView } from "../components/row.slint";
+import { LineIcon } from "../components/icons.slint";
+
+// Home: large title with a search shortcut, the featured banner with a pager,
+// Continue Watching, then the suggestion shelves and the saved titles.
+export component HomePage inherits Rectangle {
+    in property <[HeroData]> hero;
+    in-out property <int> hero-index: 0;
+    in property <CatalogRow> continue-row;
+    in property <[CatalogRow]> rows;
+    in property <bool> loading: true;
+    in property <string> error: "";
+
+    callback hero-watch;
+    callback hero-open;
+    callback continue-open(int);
+    callback open(string, int);
+    callback see-all;
+    callback search;
+    callback retry;
+
+    background: Theme.bg;
+    property <float> enter: 0;
+    opacity: root.enter;
+    animate enter { duration: Theme.motion-slow; easing: ease-out; }
+
+    Timer {
+        interval: 16ms;
+        running: root.enter < 1;
+        triggered => { root.enter = 1; }
+    }
+
+    // The banner rotates on its own while the page is open.
+    Timer {
+        interval: 7s;
+        running: root.hero.length > 1;
+        triggered => {
+            root.hero-index = Math.mod(root.hero-index + 1, root.hero.length);
+        }
+    }
+
+    Flickable {
+        interactive: true;
+        content-width: self.width;
+        content-height: content.preferred-height;
+
+        content := VerticalLayout {
+            width: root.width;
+            padding-top: Theme.safe-top + Theme.space-3;
+            padding-bottom: Theme.space-6;
+            spacing: Theme.space-5;
+
+            // Header: title on the left, search shortcut on the right.
+            HorizontalLayout {
+                padding-left: Theme.safe-left + Theme.space-4;
+                padding-right: Theme.safe-right + Theme.space-4;
+                height: 48px;
+
+                Text {
+                    text: "Swift";
+                    color: Theme.text-primary;
+                    font-size: Theme.font-large-title;
+                    font-weight: Theme.weight-bold;
+                    vertical-alignment: center;
+                    horizontal-stretch: 1;
+                }
+
+                Rectangle {
+                    width: 42px;
+                    height: 42px;
+                    border-radius: 21px;
+                    background: Theme.surface;
+                    y: 2px;
+
+                    LineIcon {
+                        glyph: "M10.6 3 a7.6 7.6 0 1 0 0 15.2 a7.6 7.6 0 1 0 0 -15.2 Z M16.4 16.4 L21 21";
+                        tint: Theme.text-primary;
+                        size: 20px;
+                        x: (parent.width - self.width) / 2;
+                        y: (parent.height - self.height) / 2;
+                    }
+
+                    TouchArea {
+                        width: 100%;
+                        height: 100%;
+                        clicked => { root.search(); }
+                    }
+                }
+            }
+
+            if root.hero.length > 0 : Rectangle {
+                height: 384px;
+                background: transparent;
+
+                HeroCard {
+                    x: Theme.safe-left + Theme.space-4;
+                    width: parent.width - Theme.safe-left - Theme.safe-right - Theme.space-4 * 2;
+                    data: root.hero[min(root.hero-index, root.hero.length - 1)];
+                    index: root.hero-index;
+                    count: root.hero.length;
+                    watch => { root.hero-watch(); }
+                    open => { root.hero-open(); }
+                }
+            }
+
+            if root.continue-row.items.length > 0 : RowView {
+                heading: root.continue-row.heading;
+                items: root.continue-row.items;
+                open(card) => { root.continue-open(card); }
+            }
+
+            for row[index] in root.rows : RowView {
+                heading: row.heading;
+                items: row.items;
+                see-all: false;
+                open(card) => { root.open(row.heading, card); }
+            }
+
+            if root.loading && root.rows.length == 0 && root.hero.length == 0 : HorizontalLayout {
+                padding-left: Theme.safe-left + Theme.space-4;
+                padding-right: Theme.safe-right + Theme.space-4;
+                height: 120px;
+
+                Text {
+                    text: "Loading your catalogue\u{2026}";
+                    color: Theme.text-secondary;
+                    font-size: Theme.font-caption;
+                    vertical-alignment: center;
+                    horizontal-alignment: center;
+                    width: 100%;
+                    height: 100%;
+                }
+            }
+
+            if root.error != "" : HorizontalLayout {
+                padding-left: Theme.safe-left + Theme.space-4;
+                padding-right: Theme.safe-right + Theme.space-4;
+
+                Rectangle {
+                    horizontal-stretch: 1;
+                    height: 76px;
+                    border-radius: Theme.radius-card;
+                    background: Theme.surface;
+
+                    HorizontalLayout {
+                        padding-left: Theme.space-4;
+                        padding-right: Theme.space-2;
+                        spacing: Theme.space-3;
+
+                        Text {
+                            text: root.error;
+                            color: Theme.text-secondary;
+                            font-size: Theme.font-caption;
+                            vertical-alignment: center;
+                            wrap: word-wrap;
+                            horizontal-stretch: 1;
+                        }
+
+                        retry := Rectangle {
+                            width: 84px;
+                            height: 36px;
+                            border-radius: Theme.radius-pill;
+                            background: Theme.surface-elevated;
+
+                            Text {
+                                text: "Retry";
+                                color: Theme.text-primary;
+                                font-size: Theme.font-caption;
+                                font-weight: Theme.weight-semibold;
+                                width: 100%;
+                                height: 100%;
+                                horizontal-alignment: center;
+                                vertical-alignment: center;
+                            }
+
+                            TouchArea {
+                                width: 100%;
+                                height: 100%;
+                                clicked => { root.retry(); }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}

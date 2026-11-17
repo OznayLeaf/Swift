@@ -189,6 +189,11 @@ fn detail_data(detail: &Detail, backdrop: Image) -> DetailData {
         overview: detail.overview.as_str().into(),
         genres: detail.genre_line().into(),
         backdrop,
+        rating: if detail.rating > 0.0 {
+            format!("{:.1}", detail.rating).into()
+        } else {
+            SharedString::new()
+        },
     }
 }
 

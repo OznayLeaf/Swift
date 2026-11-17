@@ -1,20 +1,9 @@
 import { Theme } from "../theme.slint";
 
-// Simple line icon. Stroke only: the app uses monochrome line icons (§11).
-component Icon inherits Path {
-    in property <string> glyph;
-    in property <color> tint: Theme.text-secondary;
-    viewbox-width: 24;
-    viewbox-height: 24;
-    width: 24px;
-    height: 24px;
-    fill: transparent;
-    stroke: tint;
-    stroke-width: 1.6px;
-    commands: glyph;
-}
-
-export component TabItem inherits Rectangle {
+// One destination: icon over label, white when active and grey otherwise. The
+// active icon lifts a hair and the tint animates, so switching tabs reads as a
+// movement rather than a repaint.
+component TabItem inherits Rectangle {
     in property <string> label;
     in property <string> icon-commands;
     in property <bool> active: false;
@@ -25,41 +14,58 @@ export component TabItem inherits Rectangle {
 
     VerticalLayout {
         alignment: center;
-        spacing: 4px;
+        spacing: 3px;
         padding-top: 6px;
-        padding-bottom: 6px;
+        padding-bottom: 4px;
 
-        HorizontalLayout {
-            alignment: center;
-            Icon {
-                glyph: root.icon-commands;
-                tint: root.active ? Theme.accent : Theme.text-secondary;
+        Rectangle {
+            height: 26px;
+            background: transparent;
+
+            Path {
+                viewbox-width: 24;
+                viewbox-height: 24;
+                width: 23px;
+                height: 23px;
+                x: (parent.width - self.width) / 2;
+                y: root.active ? 0px : 1.5px;
+                fill: root.active ? #FFFFFF : transparent;
+                stroke: root.active ? #FFFFFF : Theme.text-secondary;
+                stroke-width: root.active ? 1.9px : 1.7px;
+                commands: root.icon-commands;
+
+                animate y { duration: Theme.motion-fast; easing: ease-out; }
+                animate stroke { duration: Theme.motion-fast; easing: ease-out; }
             }
         }
+
         Text {
             text: root.label;
-            color: root.active ? Theme.accent : Theme.text-secondary;
+            color: root.active ? #FFFFFF : Theme.text-secondary;
             font-size: 10px;
             font-weight: root.active ? Theme.weight-semibold : Theme.weight-regular;
             horizontal-alignment: center;
             overflow: elide;
+
+            animate color { duration: Theme.motion-fast; easing: ease-out; }
         }
     }
 
     TouchArea {
+        width: 100%;
+        height: 100%;
         clicked => { root.clicked(); }
     }
 }
 
-// Solid bottom tab bar with the five destinations (§11 Navigation).
+// Solid bottom bar with the three destinations.
 export component TabBar inherits Rectangle {
     in property <int> current: 0;
     callback selected(int);
 
     background: Theme.bg;
-    height: 56px;
+    height: 58px;
 
-    // Hairline separator drawn as a solid 1px line (no blur, no translucency).
     Rectangle {
         y: 0;
         height: 1px;
@@ -72,34 +78,22 @@ export component TabBar inherits Rectangle {
         height: parent.height - 1px;
 
         TabItem {
-            label: "Movies";
-            icon-commands: "M3 5 h18 v14 h-18 z M9 9 l6 3 -6 3 z";
+            label: "Home";
+            icon-commands: "M3 10.6 L12 3.2 L21 10.6 L21 21 L14.6 21 L14.6 14.4 L9.4 14.4 L9.4 21 L3 21 Z";
             active: root.current == 0;
             clicked => { root.selected(0); }
         }
         TabItem {
-            label: "TV Shows";
-            icon-commands: "M3 6 h18 v11 h-18 z M8 20 h8 M12 17 v3";
+            label: "Discover";
+            icon-commands: "M10.6 3 a7.6 7.6 0 1 0 0 15.2 a7.6 7.6 0 1 0 0 -15.2 Z M16.4 16.4 L21 21";
             active: root.current == 1;
             clicked => { root.selected(1); }
         }
         TabItem {
-            label: "Discover";
-            icon-commands: "M11 4 a7 7 0 1 0 0 14 a7 7 0 1 0 0 -14 z M16 16 l4 4";
+            label: "Settings";
+            icon-commands: "M12 9 a3 3 0 1 0 0 6 a3 3 0 1 0 0 -6 Z M12 3 v2.5 M12 18.5 v2.5 M3 12 h2.5 M18.5 12 h2.5 M5.6 5.6 l1.8 1.8 M16.6 16.6 l1.8 1.8 M18.4 5.6 l-1.8 1.8 M7.4 16.6 l-1.8 1.8";
             active: root.current == 2;
             clicked => { root.selected(2); }
-        }
-        TabItem {
-            label: "Watch Later";
-            icon-commands: "M7 4 h10 v16 l-5 -4 -5 4 z";
-            active: root.current == 3;
-            clicked => { root.selected(3); }
-        }
-        TabItem {
-            label: "Settings";
-            icon-commands: "M12 9 a3 3 0 1 0 0 6 a3 3 0 1 0 0 -6 z M12 3 v2.5 M12 18.5 v2.5 M3 12 h2.5 M18.5 12 h2.5 M5.6 5.6 l1.8 1.8 M16.6 16.6 l1.8 1.8 M18.4 5.6 l-1.8 1.8 M7.4 16.6 l-1.8 1.8";
-            active: root.current == 4;
-            clicked => { root.selected(4); }
         }
     }
 }

@@ -12,7 +12,7 @@ use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Mutex, OnceLock};
 
 use jni::objects::{JClass, JString};
-use slint::{ComponentHandle, ModelRc, SharedString, VecModel, Weak};
+use slint::{ComponentHandle, Model, ModelRc, SharedString, VecModel, Weak};
 
 use crate::models::{MediaKind, StreamSource, SubtitleTrack};
 use crate::storage::progress::{store as progress, Entry};
@@ -135,6 +135,7 @@ const EVENT_ENDED: i32 = 4;
 const EVENT_ERROR: i32 = 5;
 const EVENT_TRACKS: i32 = 7;
 const EVENT_CUES: i32 = 8;
+const EVENT_AUDIO: i32 = 9;
 
 /// Language picked in the subtitle menu, remembered for the next episode
 /// (empty = Off). Not persisted across launches.
@@ -142,6 +143,21 @@ static SUBTITLE_CHOICE: OnceLock<Mutex<String>> = OnceLock::new();
 
 fn subtitle_choice() -> &'static Mutex<String> {
     SUBTITLE_CHOICE.get_or_init(|| Mutex::new(String::new()))
+}
+
+/// True once the remembered caption language has been seeded from Settings.
+static CAPTION_SEEDED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// The audio languages the current stream offers, in menu order.
+fn audio_codes() -> &'static Mutex<Vec<String>> {
+    static CODES: OnceLock<Mutex<Vec<String>>> = OnceLock::new();
+    CODES.get_or_init(|| Mutex::new(Vec::new()))
+}
+
+/// Applies the caption language chosen in Settings to the titles opened next.
+pub fn set_default_caption(language: &str) {
+    CAPTION_SEEDED.store(true, Ordering::Relaxed);
+    *subtitle_choice().lock().unwrap_or_else(|p| p.into_inner()) = language.to_string();
 }
 
 /// Menu index of `language` in `tracks`, or None when it is Off/absent.
@@ -226,6 +242,12 @@ pub fn start(ui: &MainWindow) {
         let weak = weak.clone();
         move |index| pick_subtitle(&weak, index)
     });
+    let weak = ui.as_weak();
+    ui.on_player_pick_audio({
+        let weak = weak.clone();
+        move |index| pick_audio(&weak, index)
+    });
+
     ui.on_player_pick_quality({
         let weak = weak.clone();
         move |index| pick_quality(&weak, index)
@@ -301,7 +323,13 @@ pub fn open_target(ui: &Weak<MainWindow>, target: Target, start_ms: u64) {
             SharedString::from("Auto"),
         ])));
         ui.set_player_quality(0);
+        ui.set_player_audio_labels(ModelRc::new(VecModel::from(Vec::<SharedString>::new())));
+        ui.set_player_audio(0);
     });
+    audio_codes()
+        .lock()
+        .unwrap_or_else(|p| p.into_inner())
+        .clear();
     bridge::set_controls_visible(true);
 
     let weak = ui.clone();
@@ -337,6 +365,10 @@ pub fn open_target(ui: &Weak<MainWindow>, target: Target, start_ms: u64) {
                 });
 
                 let labels = subtitle_labels(&subtitles);
+                if !CAPTION_SEEDED.swap(true, Ordering::Relaxed) {
+                    *subtitle_choice().lock().unwrap_or_else(|p| p.into_inner()) =
+                        crate::storage::settings::caption_language();
+                }
                 let remembered = subtitle_choice()
                     .lock()
                     .unwrap_or_else(|p| p.into_inner())
@@ -521,6 +553,11 @@ fn prepare_current(start_ms: u64) {
         .unwrap_or_else(|p| p.into_inner())
         .clone();
     bridge::set_subtitle_language(&language);
+    // English by default: every source this app resolves carries Italian audio
+    // first, so the preference is what makes playback start in English when the
+    // stream has it at all.
+    let audio = crate::storage::settings::audio_language();
+    bridge::set_audio_language(&audio);
 }
 
 fn prepare_next_rank(reason: &str) {
@@ -701,7 +738,11 @@ fn handle_event(ui: &MainWindow, kind: i32, a: u64, b: u64, message: String) {
             ui.set_player_playing(false);
             ui.set_player_controls(true);
             save_progress(true);
-            play_next(&weak);
+            if crate::storage::settings::autoplay() {
+                play_next(&weak);
+            } else {
+                log::info!("autoplay off: staying on the finished episode");
+            }
         }
         EVENT_ERROR => {
             log::warn!("player error {a}: {message}");
@@ -710,6 +751,9 @@ fn handle_event(ui: &MainWindow, kind: i32, a: u64, b: u64, message: String) {
         }
         EVENT_TRACKS => {
             apply_tracks(ui, &message);
+        }
+        EVENT_AUDIO => {
+            apply_audio(ui, &message);
         }
         EVENT_CUES => {
             // Captions are drawn by Slint in a solid strip under the picture,
@@ -743,6 +787,49 @@ fn apply_tracks(ui: &MainWindow, payload: &str) {
     let mut labels: Vec<SharedString> = vec!["Auto".into()];
     labels.extend(heights.iter().map(|h| format!("{h}p").into()));
     ui.set_player_quality_labels(ModelRc::new(VecModel::from(labels)));
+}
+
+/// `"0|en,it"` — the language the stream picked, then everything it carries.
+fn apply_audio(ui: &MainWindow, payload: &str) {
+    let (selected, list) = payload.split_once('|').unwrap_or((payload, ""));
+    let codes: Vec<String> = list
+        .split(',')
+        .map(|code| code.trim().to_string())
+        .filter(|code| !code.is_empty())
+        .collect();
+    if codes.is_empty() {
+        return;
+    }
+    let labels: Vec<SharedString> = codes
+        .iter()
+        .map(|code| {
+            if code == "und" {
+                "Original".to_string().into()
+            } else {
+                format!("{} ({code})", language_name(code)).into()
+            }
+        })
+        .collect();
+    let index = selected.trim().parse::<usize>().unwrap_or(0);
+    log::info!("audio tracks: {} ({})", codes.join(","), index);
+    *audio_codes().lock().unwrap_or_else(|p| p.into_inner()) = codes;
+    ui.set_player_audio_labels(ModelRc::new(VecModel::from(labels)));
+    ui.set_player_audio(index.min(ui.get_player_audio_labels().row_count().saturating_sub(1)) as i32);
+}
+
+fn pick_audio(ui: &Weak<MainWindow>, index: i32) {
+    let code = audio_codes()
+        .lock()
+        .unwrap_or_else(|p| p.into_inner())
+        .get(index.max(0) as usize)
+        .cloned()
+        .unwrap_or_default();
+    log::info!("audio: {code}");
+    bridge::set_audio_language(&code);
+    let _ = ui.upgrade_in_event_loop(move |ui| {
+        ui.set_player_audio(index.max(0));
+        ui.set_player_menu(0);
+    });
 }
 
 // ------------------------------------------------------------ actions ------

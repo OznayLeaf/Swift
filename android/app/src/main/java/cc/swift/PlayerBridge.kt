@@ -67,6 +67,7 @@ object PlayerBridge {
     private const val EVENT_VIDEO_SIZE = 6
     private const val EVENT_TRACKS = 7
     private const val EVENT_CUES = 8
+    private const val EVENT_AUDIO = 9
 
     private val handler = Handler(Looper.getMainLooper())
     private var activity: Activity? = null
@@ -136,6 +137,20 @@ object PlayerBridge {
                     .setSelectUndeterminedTextLanguage(true)
             }
             p.trackSelectionParameters = builder.build()
+        }
+    }
+
+    /**
+     * Preferred audio language, e.g. "en". Empty clears the preference. Applied
+     * on top of whatever the stream chose, so it costs nothing when the stream
+     * carries only one language.
+     */
+    fun setAudioLanguage(language: String) {
+        handler.post {
+            val p = player ?: return@post
+            p.trackSelectionParameters = p.trackSelectionParameters.buildUpon()
+                .setPreferredAudioLanguage(language.ifEmpty { null })
+                .build()
         }
     }
 
@@ -341,6 +356,25 @@ object PlayerBridge {
                 }
                 Log.i(TAG, "tracks: video=$list selected=$selected textGroups=$textGroups")
                 emit(EVENT_TRACKS, 0, 0, "$list|$selected")
+
+                // Audio languages in group order, plus the one in use, so Rust
+                // can build the Audio menu and mark the current track.
+                val audio = mutableListOf<String>()
+                var selectedAudio = 0
+                for (group in tracks.groups) {
+                    if (group.type != C.TRACK_TYPE_AUDIO) continue
+                    for (index in 0 until group.length) {
+                        val format = group.getTrackFormat(index)
+                        val code = format.language ?: "und"
+                        if (!audio.contains(code)) audio.add(code)
+                        if (group.isTrackSelected(index)) {
+                            selectedAudio = audio.indexOf(code).coerceAtLeast(0)
+                        }
+                    }
+                }
+                if (audio.isNotEmpty()) {
+                    emit(EVENT_AUDIO, 0, 0, "$selectedAudio|${audio.joinToString(",")}")
+                }
             }
         })
 

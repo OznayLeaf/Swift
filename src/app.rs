@@ -30,11 +30,14 @@ pub fn start(ui: &MainWindow) {
     let weak = ui.as_weak();
     crate::engine::start(weak.clone());
     crate::engine::start_insets(weak.clone());
-    crate::catalog::start(ui);
+    crate::preferences::start(ui);
+    crate::home::start(ui);
+    crate::discover::start(ui);
     crate::detail::start(ui);
-    crate::library::start(ui);
     crate::player::start(ui);
-    // Continue Watching is painted from disk immediately, before the first
-    // network row lands.
+    // Continue Watching and the saved shelf are painted from disk immediately,
+    // before the first network row lands.
+    crate::continue_watching::start(ui);
     crate::continue_watching::refresh(&ui.as_weak());
+    crate::library::start(ui);
 }

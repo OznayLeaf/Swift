@@ -5,6 +5,7 @@
 //! never writes repeatedly. Data is loaded once at startup and kept in memory.
 
 pub mod progress;
+pub mod settings;
 pub mod watch_later;
 
 use std::path::{Path, PathBuf};

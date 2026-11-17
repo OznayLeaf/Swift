@@ -5,8 +5,12 @@ export struct Poster {
     // 0 = movie, 1 = TV (MediaKind::code in Rust).
     kind: int,
     title: string,
-    // "2024 · 8.1"
+    // "2024 · 8.1" or, for a Continue Watching card, "S1E2 · 12 min left".
     meta: string,
+    // "8.1"; empty hides the star line.
+    rating: string,
+    // "Movie" / "Show" — the chip under a grid card.
+    tag: string,
     poster: image,
 }
 
@@ -40,6 +44,8 @@ export struct DetailData {
     overview: string,
     genres: string,
     backdrop: image,
+    // "8.6"; empty when TMDb has no vote.
+    rating: string,
 }
 
 export struct HeroData {

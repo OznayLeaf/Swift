@@ -1,0 +1,35 @@
+import { Theme } from "../theme.slint";
+
+// A selectable pill used by the filter sheet and the season list. Selection is
+// a single animated background change, no border tricks.
+export component Chip inherits Rectangle {
+    in property <string> label;
+    in property <bool> selected: false;
+    callback clicked;
+
+    height: 36px;
+    width: text.preferred-width + 32px;
+    border-radius: Theme.radius-pill;
+    background: root.selected ? #FFFFFF : Theme.surface-elevated;
+
+    animate background { duration: Theme.motion-fast; easing: ease-out; }
+
+    text := Text {
+        text: root.label;
+        color: root.selected ? #000000 : Theme.text-primary;
+        font-size: Theme.font-caption;
+        font-weight: root.selected ? Theme.weight-semibold : Theme.weight-regular;
+        vertical-alignment: center;
+        horizontal-alignment: center;
+        width: 100%;
+        height: 100%;
+
+        animate color { duration: Theme.motion-fast; easing: ease-out; }
+    }
+
+    TouchArea {
+        width: 100%;
+        height: 100%;
+        clicked => { root.clicked(); }
+    }
+}
