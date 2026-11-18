@@ -4,14 +4,14 @@
 //! first, then the on-disk copy (so a cold start paints instantly), then the
 //! network. Certifications and details arrive in Phase 3.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
-use std::sync::Mutex;
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use serde::Deserialize;
 
-use super::cache::{DiskCache, DETAIL_TTL, LIST_TTL};
+use super::cache::{DiskCache, DETAIL_TTL, KEYWORD_TTL, LIST_TTL};
 use crate::models::{MediaKind, Title};
 
 pub const API_BASE: &str = "https://api.themoviedb.org/3";
@@ -345,6 +345,18 @@ impl Client {
         parse_detail(&body, kind, id)
     }
 
+    /// Lowercased keyword names TMDb has tagged a title with. Cached on disk
+    /// for a month: the tags hardly ever change, and the mature filter reads
+    /// them for every search result.
+    pub async fn keywords(&self, id: u64, kind: MediaKind) -> Result<Vec<String>, Error> {
+        let cache_key = DiskCache::key(&format!("keywords:{}:{id}", kind.label()));
+        let path = format!("{}/{id}/keywords", kind.label());
+        let body = self
+            .fetch_body(&path, &[], &cache_key, KEYWORD_TTL)
+            .await?;
+        Ok(parse_keywords(&body))
+    }
+
     pub async fn season(&self, tv_id: u64, season: u16) -> Result<Vec<Episode>, Error> {
         let cache_key = DiskCache::key(&format!("season:{tv_id}:{season}"));
         let body = self
@@ -581,6 +593,61 @@ fn parse_detail(body: &str, kind: MediaKind, id: u64) -> Result<Detail, Error> {
             })
             .collect(),
     })
+}
+
+#[derive(Debug, Deserialize, Default)]
+struct RawKeywords {
+    // Movies answer with `keywords`, TV with `results`.
+    #[serde(default)]
+    keywords: Vec<RawKeyword>,
+    #[serde(default)]
+    results: Vec<RawKeyword>,
+}
+
+#[derive(Debug, Deserialize)]
+struct RawKeyword {
+    #[serde(default)]
+    name: String,
+}
+
+fn parse_keywords(body: &str) -> Vec<String> {
+    let raw: RawKeywords = serde_json::from_str(body).unwrap_or_default();
+    raw.keywords
+        .into_iter()
+        .chain(raw.results)
+        .map(|keyword| keyword.name.to_lowercase())
+        .collect()
+}
+
+/// Drops every title TMDb tags with sexual keywords. Search has no server-side
+/// keyword filter, so this costs one small keywords request per result; the
+/// answers come from the disk cache after the first lookup, and a failed
+/// lookup never hides a title.
+pub async fn without_sexual(client: Arc<Client>, titles: Vec<Title>) -> Vec<Title> {
+    let mut lookups = tokio::task::JoinSet::new();
+    for title in &titles {
+        let client = client.clone();
+        let (id, kind) = (title.id, title.kind);
+        lookups.spawn(async move {
+            let sexual = client
+                .keywords(id, kind)
+                .await
+                .map(|names| crate::mature::describes_sex(&names))
+                .unwrap_or(false);
+            (id, sexual)
+        });
+    }
+
+    let mut flagged: HashSet<u64> = HashSet::new();
+    while let Some(joined) = lookups.join_next().await {
+        if let Ok((id, true)) = joined {
+            flagged.insert(id);
+        }
+    }
+    titles
+        .into_iter()
+        .filter(|title| !flagged.contains(&title.id))
+        .collect()
 }
 
 #[derive(Debug, Deserialize)]

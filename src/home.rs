@@ -49,8 +49,8 @@ impl RowData {
     }
 }
 
-/// Certification ceiling used when the mature filter is on. TMDb applies it
-/// server-side, so paging and the home shelves stay consistent.
+/// Certification ceiling applied to the featured banners. TMDb filters it
+/// server-side, so paging stays consistent.
 pub fn certificate_params(kind: MediaKind) -> Vec<(String, String)> {
     let ceiling = match kind {
         MediaKind::Movie => "PG-13",
@@ -62,7 +62,9 @@ pub fn certificate_params(kind: MediaKind) -> Vec<(String, String)> {
     ]
 }
 
-/// A discover request that respects the mature filter.
+/// A discover request that respects the mature filter. Sexual keywords are
+/// excluded rather than restricted certifications, so a violence-only adult
+/// title stays in the catalogue.
 pub fn discover_request(
     kind: MediaKind,
     params: Vec<(String, String)>,
@@ -70,7 +72,10 @@ pub fn discover_request(
 ) -> ListRequest {
     let mut params = params;
     if mature {
-        params.extend(certificate_params(kind));
+        params.push((
+            "without_keywords".to_string(),
+            crate::mature::without_keywords(),
+        ));
     }
     ListRequest {
         kind,
@@ -263,26 +268,16 @@ fn set_error(ui: &Weak<MainWindow>, message: &str) {
     let _ = ui.upgrade_in_event_loop(move |ui| ui.set_home_error(message));
 }
 
-fn hero_requests(mature: bool) -> Vec<ListRequest> {
-    if mature {
-        vec![
-            discover_request(
-                MediaKind::Movie,
-                vec![("sort_by".into(), "popularity.desc".into())],
-                true,
-            ),
-            discover_request(
-                MediaKind::Tv,
-                vec![("sort_by".into(), "popularity.desc".into())],
-                true,
-            ),
-        ]
-    } else {
-        vec![
-            ListRequest::new(MediaKind::Movie, "trending/movie/week", &[]),
-            ListRequest::new(MediaKind::Tv, "trending/tv/week", &[]),
-        ]
+/// The featured slides: popularity-ranked, always capped at PG-13 / TV-14 so
+/// the banner never shows adult material, whatever the mature filter says.
+fn hero_requests() -> Vec<ListRequest> {
+    let mut requests = Vec::new();
+    for kind in [MediaKind::Movie, MediaKind::Tv] {
+        let mut params = vec![("sort_by".to_string(), "popularity.desc".to_string())];
+        params.extend(certificate_params(kind));
+        requests.push(discover_request(kind, params, false));
     }
+    requests
 }
 
 /// Re-asks TMDb for every shelf, e.g. after the mature filter changed.
@@ -303,7 +298,7 @@ fn load(ui: Weak<MainWindow>) {
         let ui = ui.clone();
         let loader = loader.clone();
         crate::app::runtime().spawn(async move {
-            let requests = hero_requests(mature);
+            let requests = hero_requests();
             let mut movies: Vec<Title> = Vec::new();
             let mut shows: Vec<Title> = Vec::new();
             for (index, request) in requests.iter().enumerate() {

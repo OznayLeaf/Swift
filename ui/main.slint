@@ -106,6 +106,8 @@ export component MainWindow inherits Window {
     in-out property <int> detail-season: 1;
     in-out property <[EpisodeRow]> detail-episodes;
     in-out property <string> detail-toast: "";
+    // 1 for a show, so its detail page opens on the episode list.
+    in-out property <int> detail-start-tab: 0;
 
     callback detail-close;
     callback detail-watch;
@@ -255,8 +257,9 @@ export component MainWindow inherits Window {
         x: Theme.safe-left + Theme.space-4;
         width: root.width - Theme.safe-left - Theme.safe-right - Theme.space-4 * 2;
         height: 62px;
-        // Clear of the gesture bar, which the window insets do not always report.
-        y: root.height - Theme.safe-bottom - self.height - 40px;
+        // Just above the Android navigation buttons, which the window insets
+        // do not always report.
+        y: root.height - Theme.safe-bottom - self.height - 20px;
         current: root.current-tab;
         selected(tab) => { root.current-tab = tab; }
     }
@@ -275,6 +278,7 @@ export component MainWindow inherits Window {
         season: root.detail-season;
         episodes: root.detail-episodes;
         toast: root.detail-toast;
+        start-tab: root.detail-start-tab;
 
         close => { root.detail-close(); }
         watch => { root.detail-watch(); }

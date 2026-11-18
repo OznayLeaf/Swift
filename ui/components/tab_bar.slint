@@ -1,8 +1,8 @@
 import { Theme } from "../theme.slint";
 
-// One destination: icon over label, white when active and grey otherwise. The
-// active icon lifts a hair and the tint animates, so switching tabs reads as a
-// movement rather than a repaint.
+// One destination: icon over label, white when active and grey otherwise. Both
+// halves are pinned to the 62px pill: a centred VerticalLayout cannot do it
+// here, because padding at the top and bottom pulled the pair off centre.
 component TabItem inherits Rectangle {
     in property <string> label;
     in property <string> icon-commands;
@@ -12,44 +12,44 @@ component TabItem inherits Rectangle {
     background: transparent;
     horizontal-stretch: 1;
 
-    VerticalLayout {
-        alignment: center;
-        spacing: 3px;
-        padding-top: 6px;
-        padding-bottom: 4px;
+    // Icon slot, 11px from the top: 23 + 4 + 14 + 11 = 62, so the pair is
+    // exactly centred in the pill.
+    Rectangle {
+        x: (parent.width - self.width) / 2;
+        y: root.active ? 10.5px : 11px;
+        width: 23px;
+        height: 23px;
+        background: transparent;
 
-        Rectangle {
-            height: 26px;
-            background: transparent;
+        Path {
+            width: 100%;
+            height: 100%;
+            viewbox-width: 24;
+            viewbox-height: 24;
+            fill: root.active ? #FFFFFF : transparent;
+            stroke: root.active ? #FFFFFF : Theme.text-secondary;
+            stroke-width: root.active ? 1.9px : 1.7px;
+            commands: root.icon-commands;
 
-            Path {
-                viewbox-width: 24;
-                viewbox-height: 24;
-                width: 23px;
-                height: 23px;
-                x: (parent.width - self.width) / 2;
-                // Centred in the icon slot; the active icon lifts a hair.
-                y: (parent.height - self.height) / 2 - (root.active ? 0.5px : 0px);
-                fill: root.active ? #FFFFFF : transparent;
-                stroke: root.active ? #FFFFFF : Theme.text-secondary;
-                stroke-width: root.active ? 1.9px : 1.7px;
-                commands: root.icon-commands;
-
-                animate y { duration: Theme.motion-fast; easing: ease-out; }
-                animate stroke { duration: Theme.motion-fast; easing: ease-out; }
-            }
+            animate stroke { duration: Theme.motion-fast; easing: ease-out; }
         }
 
-        Text {
-            text: root.label;
-            color: root.active ? #FFFFFF : Theme.text-secondary;
-            font-size: 10px;
-            font-weight: root.active ? Theme.weight-semibold : Theme.weight-regular;
-            horizontal-alignment: center;
-            overflow: elide;
+        animate y { duration: Theme.motion-fast; easing: ease-out; }
+    }
 
-            animate color { duration: Theme.motion-fast; easing: ease-out; }
-        }
+    Text {
+        y: 38px;
+        width: 100%;
+        height: 14px;
+        text: root.label;
+        color: root.active ? #FFFFFF : Theme.text-secondary;
+        font-size: 10px;
+        font-weight: root.active ? Theme.weight-semibold : Theme.weight-regular;
+        horizontal-alignment: center;
+        vertical-alignment: center;
+        overflow: elide;
+
+        animate color { duration: Theme.motion-fast; easing: ease-out; }
     }
 
     TouchArea {

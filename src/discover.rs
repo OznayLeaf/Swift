@@ -355,7 +355,7 @@ async fn fetch_page(ui: Weak<MainWindow>, request: Request) {
         return;
     }
 
-    let result = fetch(&client, &request).await;
+    let result = fetch(client.clone(), &request).await;
     if stale(request.generation) {
         return;
     }
@@ -420,7 +420,7 @@ fn append_rows(ui: &MainWindow, posters: Vec<Poster>) {
 }
 
 async fn fetch(
-    client: &tmdb::Client,
+    client: std::sync::Arc<tmdb::Client>,
     request: &Request,
 ) -> Result<(Vec<Title>, u32), tmdb::Error> {
     let filters = request.filters;
@@ -431,6 +431,13 @@ async fn fetch(
             params: vec![("query".to_string(), request.query.trim().to_string())],
         };
         let (titles, total_pages) = client.page(&list, request.page).await?;
+        // Search is the one path TMDb cannot keyword-filter, so the mature
+        // filter checks each result's keywords instead.
+        let titles = if request.mature {
+            tmdb::without_sexual(client.clone(), titles).await
+        } else {
+            titles
+        };
         let filtered: Vec<Title> = titles
             .into_iter()
             .filter(|title| matches_kind(filters.kind, title.kind))

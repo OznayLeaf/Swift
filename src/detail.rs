@@ -87,9 +87,12 @@ pub fn open(ui: &Weak<MainWindow>, id: u64, kind: MediaKind) {
     OPEN.store(true, Ordering::Relaxed);
     STATE.with(|state| *state.borrow_mut() = State::default());
 
+    // A show opens on its episode list; a film has only About.
+    let start_tab = if kind == MediaKind::Tv { 1 } else { 0 };
     let weak = ui.clone();
     let _ = ui.upgrade_in_event_loop(move |ui| {
         ui.set_detail_open(true);
+        ui.set_detail_start_tab(start_tab);
         ui.set_detail_loading(true);
         ui.set_detail_error(SharedString::new());
         ui.set_detail_seasons(ModelRc::new(VecModel::from(Vec::<SeasonChip>::new())));
@@ -156,8 +159,12 @@ fn apply_detail(ui: &MainWindow, detail: Detail) {
         state.saved = saved;
     });
 
-    if let Some(path) = detail.backdrop_path.clone() {
-        load_backdrop(ui, kind, path);
+    // The page paints the artwork blurred behind its content, so a title with
+    // no backdrop still gets its poster as that backdrop layer.
+    match (detail.backdrop_path.clone(), detail.poster_path.clone()) {
+        (Some(path), _) => load_backdrop(ui, path, true),
+        (None, Some(path)) => load_backdrop(ui, path, false),
+        (None, None) => {}
     }
     if kind == MediaKind::Tv {
         load_season(ui, first_season);
@@ -210,7 +217,10 @@ fn format_duration(minutes: u32) -> String {
     }
 }
 
-fn load_backdrop(ui: &MainWindow, kind: MediaKind, path: String) {
+/// Loads the artwork behind the page. `as_header` also replaces the sharp
+/// artwork at the top; without a backdrop the poster only feeds the blur, so a
+/// portrait image is never stretched across the header.
+fn load_backdrop(ui: &MainWindow, path: String, as_header: bool) {
     let Some(loader) = crate::services::loader() else {
         return;
     };
@@ -220,7 +230,13 @@ fn load_backdrop(ui: &MainWindow, kind: MediaKind, path: String) {
         match loader.load(&url, tmdb::BACKDROP_TARGET_WIDTH).await {
             Ok(decoded) => {
                 let _ = weak.upgrade_in_event_loop(move |ui| {
-                    let image = decoded.to_slint_image();
+                    // A `slint::Image` is not `Send`, so the current header
+                    // is read here, on the UI thread, not before the await.
+                    let image = if as_header {
+                        decoded.to_slint_image()
+                    } else {
+                        ui.get_detail().backdrop.clone()
+                    };
                     // The page paints this behind its own content, so the
                     // sections sit on the title's colour rather than on black.
                     let blur = decoded.blurred(96).to_slint_image();
@@ -231,7 +247,6 @@ fn load_backdrop(ui: &MainWindow, kind: MediaKind, path: String) {
                         };
                         ui.set_detail(detail_data(detail, image, blur));
                     });
-                    let _ = kind;
                 });
             }
             Err(error) => log::debug!("detail backdrop failed: {error}"),

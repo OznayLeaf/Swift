@@ -434,6 +434,23 @@ because every page changed shape.
 - **D45 — colours are `#RRGGBBAA`.** Slint parses an eight-digit literal with the alpha last; the nav
   pill and the sheets were invisible at first because their alpha was written first.
 
+- **D46 — icons are positioned, not laid out.** Slint places layout children from the left edge, so an
+  icon inside a `HorizontalLayout` sat at the far left of its pill with the label floating beside it.
+  `PillLabel` measures the label (`preferred-width`) and centres both halves from that width; icon-only
+  buttons centre on their parent's box; the nav pill pins its icon at 11dp and its label at 38dp
+  instead of leaning on padding.
+- **D47 — mature means sexual.** The filter used to cap certifications, which hid every R title. It now
+  excludes TMDb keywords for sexual content: `without_keywords` on discover, keyword names for search,
+  which TMDb cannot filter. *Hereditary* (R, violence) stays, *Eyes Wide Shut* (R, erotic) goes.
+- **D48 — banners are always PG-13.** The carousel asks discover for `certification.lte` PG-13 / TV-14
+  whatever the mature setting says: the first thing on screen never shows adult material.
+- **D49 — the filter sheet is a spring.** `sheet` runs 0 (closed) to 1 (open) through a damped spring
+  (stiffness 120, damping ~0.64) on a 16ms timer, so it overshoots a few percent and settles. Its
+  height stops above the navigation pill, which is why the buttons are never under it.
+- **D50 — shows open on their episodes.** `detail-start-tab` comes from the media kind and seeds the
+  page's tab directly; a `changed` handler alone never fired, because Slint builds the page after Rust
+  has already set the property.
+
 ### Verified on the emulator
 
 | Check | Result |
@@ -451,9 +468,19 @@ because every page changed shape.
 | Rating card | Star, `7.5` and `TMDb rating` share one centre line on the detail screen |
 | Player loading | Three-dot throbber instead of the "Getting ready…" text |
 | Leave while loading | Opening *Resident Evil*, backing out during the resolve, logs `resolve finished after the player closed; dropping it` — no `preparing`, no ExoPlayer init, and the detail screen stays on top |
+| Icon alignment | Watch Now, Play and Save put their icon and label on one centre line; the nav pill's icons and labels are centred in the capsule |
+| Banners | The featured slides come from the PG-13 / TV-14 query, so the carousel never shows an adult title |
+| Detail | About/Episodes hitboxes are the text itself, the duplicate rating line above the card is gone, and the poster blur reads behind the page |
+| Show detail | *American Horror Story* opens on Episodes, with season chips and episode rows |
+| Filter sheet | Six options per category in a three-column grid, `See more..` expands to all of them, `See less..` folds them back, and Reset / Show results sit above the nav pill |
+| Mature filter | With it on, *Eyes Wide Shut* returns "No results" while *Hereditary* (R, horror) still lists; the switch logs `mature content filter: true/false` and reloads both pages |
+| Player | Centred three-dot throbber while loading, round transport controls, white play button, Audio/Subtitles/Quality pills on the app's near-black |
 
 ### Known gaps
 
+- The mature filter reads TMDb keywords, which are community-maintained: a title whose tags leave out
+  its sexual content (*Fifty Shades of Grey* carries none) can still slip through. TMDb publishes no
+  content descriptors to read instead.
 - Some catalogue titles fail to resolve (`Could not reach the engine: HTTP 400 Bad Request`) — a
   provider-side miss for that title, shown as a retryable player error.
 - The detail screen has About and Episodes tabs only: TMDb would need a credits request for a Cast

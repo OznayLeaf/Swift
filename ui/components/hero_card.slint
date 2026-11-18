@@ -1,6 +1,6 @@
 import { Theme } from "../theme.slint";
 import { HeroData } from "../data.slint";
-import { PlayTriangle } from "icons.slint";
+import { PlayTriangle, PillLabel } from "icons.slint";
 
 // The featured banner: a rounded, full-width backdrop with the label, title,
 // pitch and the white "Watch Now" pill from the reference design. Every new
@@ -102,14 +102,17 @@ export component HeroCard inherits Rectangle {
                 alignment: center;
                 spacing: 8px;
 
-                PlayTriangle { tint: #000000; size: 12px; }
-
-                Text {
-                    text: "Watch Now";
-                    color: #000000;
-                    font-size: 15px;
-                    font-weight: Theme.weight-semibold;
-                    vertical-alignment: center;
+                PillLabel {
+                    label: "Watch Now";
+                    commands: "M 0 0 L 14 8 L 0 16 Z";
+                    viewbox-width: 14;
+                    viewbox-height: 16;
+                    icon-size: 12px;
+                    filled: true;
+                    nudge: 1px;
+                    gap: 8px;
+                    tint: #000000;
+                    text-size: 15px;
                 }
             }
 
