@@ -31,7 +31,8 @@ export component Star inherits Path {
     commands: "M12 2.5 L14.9 9 L22 9.8 L16.7 14.5 L18.2 21.5 L12 18 L5.8 21.5 L7.3 14.5 L2 9.8 L9.1 9 Z";
 }
 
-// Solid play triangle, nudged right so it looks optically centred.
+// Solid play triangle. No explicit x: a positioned child leaves the layout
+// flow entirely and would be drawn at its parent's left edge.
 export component PlayTriangle inherits Path {
     in property <color> tint: #000000;
     in property <length> size: 13px;
@@ -40,7 +41,39 @@ export component PlayTriangle inherits Path {
     viewbox-height: 16;
     width: size;
     height: size * 16 / 14;
-    x: 1px;
     fill: tint;
     commands: "M 0 0 L 14 8 L 0 16 Z";
+}
+
+// A throbber for waiting states: three dots that light up in sequence. Built
+// from plain rectangles and a coarse timer, so it costs nothing per frame and
+// depends on no font, image or rotation support.
+export component Spinner inherits Rectangle {
+    in property <color> tint: #FFFFFF;
+    in property <length> size: 10px;
+
+    width: size * 3 + 12px;
+    height: size;
+    background: transparent;
+
+    property <int> step: 0;
+
+    Timer {
+        interval: 140ms;
+        running: true;
+        triggered => { root.step = Math.mod(root.step + 1, 3); }
+    }
+
+    HorizontalLayout {
+        alignment: center;
+        spacing: 6px;
+
+        for dot[index] in 3 : Rectangle {
+            width: root.size;
+            height: root.size;
+            border-radius: root.size / 2;
+            background: root.tint;
+            opacity: Math.mod(root.step + index, 3) == 0 ? 1.0 : 0.25;
+        }
+    }
 }

@@ -28,7 +28,8 @@ component TabItem inherits Rectangle {
                 width: 23px;
                 height: 23px;
                 x: (parent.width - self.width) / 2;
-                y: root.active ? 0px : 1.5px;
+                // Centred in the icon slot; the active icon lifts a hair.
+                y: (parent.height - self.height) / 2 - (root.active ? 0.5px : 0px);
                 fill: root.active ? #FFFFFF : transparent;
                 stroke: root.active ? #FFFFFF : Theme.text-secondary;
                 stroke-width: root.active ? 1.9px : 1.7px;
@@ -58,24 +59,24 @@ component TabItem inherits Rectangle {
     }
 }
 
-// Solid bottom bar with the three destinations.
+// Floating glass pill with the three destinations. Translucent, so the blurred
+// backdrop reads through it, with a hairline edge to keep the shape crisp.
 export component TabBar inherits Rectangle {
     in property <int> current: 0;
     callback selected(int);
 
-    background: Theme.bg;
-    height: 58px;
-
-    Rectangle {
-        y: 0;
-        height: 1px;
-        width: parent.width;
-        background: Theme.separator;
-    }
+    background: #141419D4;
+    border-radius: 31px;
+    border-width: 1px;
+    border-color: #FFFFFF24;
+    height: 62px;
+    drop-shadow-color: #66000000;
+    drop-shadow-blur: 24px;
+    drop-shadow-offset-y: 8px;
 
     HorizontalLayout {
-        y: 1px;
-        height: parent.height - 1px;
+        padding-left: 6px;
+        padding-right: 6px;
 
         TabItem {
             label: "Home";

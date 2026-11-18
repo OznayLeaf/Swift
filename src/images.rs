@@ -12,6 +12,39 @@ use image::imageops::FilterType;
 
 use crate::tmdb::cache::DiskCache;
 
+/// One separable box-blur pass over `src`, clamping at the edges.
+fn box_pass(
+    src: &[[f32; 3]],
+    width: u32,
+    height: u32,
+    radius: i32,
+    horizontal: bool,
+) -> Vec<[f32; 3]> {
+    let mut dst = vec![[0.0f32; 3]; src.len()];
+    let span = (radius * 2 + 1) as f32;
+    let max_x = width as i32 - 1;
+    let max_y = height as i32 - 1;
+    for y in 0..height as i32 {
+        for x in 0..width as i32 {
+            let mut sum = [0.0f32; 3];
+            for step in -radius..=radius {
+                let (sx, sy) = if horizontal { (x + step, y) } else { (x, y + step) };
+                let index = (sy.clamp(0, max_y) as u32 * width + sx.clamp(0, max_x) as u32) as usize;
+                let pixel = src[index];
+                sum[0] += pixel[0];
+                sum[1] += pixel[1];
+                sum[2] += pixel[2];
+            }
+            dst[(y as u32 * width + x as u32) as usize] = [
+                sum[0] / span,
+                sum[1] / span,
+                sum[2] / span,
+            ];
+        }
+    }
+    dst
+}
+
 #[derive(Debug, thiserror::Error)]
 pub enum Error {
     #[error("network error: {0}")]
@@ -110,6 +143,59 @@ impl Loader {
 }
 
 impl Decoded {
+    /// A blurred copy for use as a full-screen backdrop.
+    ///
+    /// The cheapest blur that still reads as one: the pixels are averaged down
+    /// to `width` columns first (so a 1280px backdrop lands as ~100x56), then
+    /// two separable box passes soften it. That is a few thousand pixels per
+    /// frame-of-work, not millions, so it can even run on the UI thread.
+    pub fn blurred(&self, width: u32) -> Decoded {
+        let width = width.clamp(2, self.width.max(2));
+        let height = ((self.height as f32) * (width as f32) / (self.width.max(1) as f32))
+            .round()
+            .max(2.0) as u32;
+
+        let mut pixels: Vec<[f32; 3]> = Vec::with_capacity((width * height) as usize);
+        for y in 0..height {
+            let y0 = y as u64 * self.height as u64 / height as u64;
+            let y1 = (((y as u64 + 1) * self.height as u64 / height as u64).max(y0 + 1))
+                .min(self.height as u64);
+            for x in 0..width {
+                let x0 = x as u64 * self.width as u64 / width as u64;
+                let x1 = (((x as u64 + 1) * self.width as u64 / width as u64).max(x0 + 1))
+                    .min(self.width as u64);
+                let (mut r, mut g, mut b, mut count) = (0u32, 0u32, 0u32, 0u32);
+                for sy in y0..y1 {
+                    let row = sy as u32 * self.width;
+                    for sx in x0..x1 {
+                        let i = ((row + sx as u32) * 4) as usize;
+                        r += self.rgba[i] as u32;
+                        g += self.rgba[i + 1] as u32;
+                        b += self.rgba[i + 2] as u32;
+                        count += 1;
+                    }
+                }
+                let count = count.max(1) as f32;
+                pixels.push([r as f32 / count, g as f32 / count, b as f32 / count]);
+            }
+        }
+
+        for _ in 0..2 {
+            pixels = box_pass(&pixels, width, height, 2, true);
+            pixels = box_pass(&pixels, width, height, 2, false);
+        }
+
+        let rgba = pixels
+            .iter()
+            .flat_map(|pixel| [pixel[0] as u8, pixel[1] as u8, pixel[2] as u8, 255])
+            .collect();
+        Decoded {
+            width,
+            height,
+            rgba,
+        }
+    }
+
     /// Builds the Slint image. Must run on the UI thread.
     pub fn to_slint_image(&self) -> slint::Image {
         let buffer = slint::SharedPixelBuffer::<slint::Rgba8Pixel>::clone_from_slice(

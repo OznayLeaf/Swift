@@ -40,7 +40,10 @@ component SectionLabel inherits Text {
 // A settings group: an opaque rounded panel whose children are plain rows.
 component Card inherits Rectangle {
     border-radius: Theme.radius-card;
-    background: #121216;
+    // Glass: the blurred page backdrop reads through the groups.
+    background: #121216B8;
+    border-width: 1px;
+    border-color: #FFFFFF14;
     clip: true;
 }
 
@@ -63,7 +66,8 @@ export component SettingsPage inherits Rectangle {
     callback close-picker;
     callback pick(int);
 
-    background: Theme.bg;
+    // Transparent: the window paints the blurred artwork behind every page.
+    background: transparent;
     property <float> enter: 0;
     opacity: root.enter;
     animate enter { duration: Theme.motion-slow; easing: ease-out; }
@@ -82,7 +86,8 @@ export component SettingsPage inherits Rectangle {
         body := VerticalLayout {
             width: root.width;
             padding-top: Theme.safe-top + Theme.space-3;
-            padding-bottom: Theme.space-6;
+            // Leaves room for the floating navigation pill.
+            padding-bottom: Theme.space-6 + 112px;
             spacing: Theme.space-4;
 
             HorizontalLayout {
@@ -397,7 +402,10 @@ export component SettingsPage inherits Rectangle {
         width: 100%;
         height: min(parent.height * 0.7, 560px);
         border-radius: Theme.radius-sheet;
-        background: Theme.surface-elevated;
+        // Glass: the blurred page backdrop reads through the sheet.
+        background: #23232BE6;
+        border-width: 1px;
+        border-color: #FFFFFF1F;
 
         VerticalLayout {
             padding-top: Theme.space-4;

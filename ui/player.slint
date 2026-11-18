@@ -1,4 +1,5 @@
 import { Theme } from "theme.slint";
+import { Spinner } from "components/icons.slint";
 
 // A small solid button: label or shape icon, plus an optional active tint.
 //
@@ -417,32 +418,31 @@ export component PlayerPage inherits Rectangle {
         }
     }
 
-    // Status over the video: resolving, or a failure.
+    // Status over the video: a throbber while the engine resolves, or a failure.
     if (root.loading || root.error != "") && root.controls : Rectangle {
         y: (root.height - self.height) / 2;
         width: 100%;
-        height: 120px;
+        height: 140px;
         background: #000000;
 
         VerticalLayout {
             padding-left: 32px;
             padding-right: 32px;
-            spacing: Theme.space-2;
+            spacing: Theme.space-3;
             alignment: center;
 
-            Text {
-                text: root.error != "" ? root.error : "Getting ready\u{2026}";
-                color: root.error != "" ? Theme.text-primary : Theme.text-secondary;
-                font-size: Theme.font-body;
-                horizontal-alignment: center;
-                wrap: word-wrap;
+            if root.error == "" : Spinner {
+                tint: Theme.text-primary;
+                size: 34px;
             }
 
             Text {
-                text: root.title;
-                color: Theme.text-secondary;
-                font-size: Theme.font-caption;
+                text: root.error != "" ? root.error : root.title;
+                color: root.error != "" ? Theme.text-primary : Theme.text-secondary;
+                font-size: root.error != "" ? Theme.font-body : Theme.font-caption;
                 horizontal-alignment: center;
+                wrap: word-wrap;
+                max-lines: 2;
                 overflow: elide;
             }
         }

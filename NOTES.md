@@ -420,6 +420,19 @@ because every page changed shape.
   now owns its snapshot in Rust state instead of reading `search-query` off-thread.
 - **D41 — motion that can be turned off.** Page fade-ins, shelf card reveals, banner crossfade and
   pill transitions all read `Theme.motion-*`, and the Settings *Animations* switch sets it to 0 ms.
+- **D42 — blur is a tiny Rust job.** `Decoded::blurred(width)` averages the artwork down to ~96 px and
+  runs two separable box passes over it (~5k pixels), then hands Slint an `Image`. Home pushes the
+  visible slide's blur to the window backdrop through `hero-changed`; the detail screen carries its own
+  `DetailData.blur`, because an overlay cannot show the tab pages through itself.
+- **D43 — a floating pill, not a bar.** The tab bar is a translucent capsule (`#141419D4`) with a
+  hairline edge and a drop shadow, drawn above the scrolling content. Pages reserve 112 dp at the bottom
+  and the pill hides while the detail or player screen is open.
+- **D44 — the player has a cancellation epoch.** `open_target` captures `OPEN_EPOCH` before resolving;
+  `close`/`retry`/a newer open bump it, and a resolve that finishes afterwards is dropped instead of
+  writing a session and calling `prepare`. Without it, leaving a loading title let ExoPlayer keep
+  buffering, so the film played under the tabs.
+- **D45 — colours are `#RRGGBBAA`.** Slint parses an eight-digit literal with the alpha last; the nav
+  pill and the sheets were invisible at first because their alpha was written first.
 
 ### Verified on the emulator
 
@@ -433,6 +446,11 @@ because every page changed shape.
 | Detail | Backdrop, back/save circles, title, meta + PG-13 chip, overview, Play/Save pills, About/Episodes tabs, info rows, rating card |
 | Settings | Mature switch logs `mature content filter: true/false` and reloads Home + Discover; Audio picker shows Auto/English/… with English selected; engine row reads Ready · 12 providers |
 | Audio | Player Audio menu lists `Italian (it)` and `English (en)` with **English selected** on a dual-audio stream |
+| Blur | Home, Discover, Settings and the detail screen paint the current artwork blurred behind their content; the nav pill and the filter/settings sheets are translucent over it |
+| Nav pill | Floating capsule above the gesture bar, icons and labels centred, hidden on detail and in the player |
+| Rating card | Star, `7.5` and `TMDb rating` share one centre line on the detail screen |
+| Player loading | Three-dot throbber instead of the "Getting ready…" text |
+| Leave while loading | Opening *Resident Evil*, backing out during the resolve, logs `resolve finished after the player closed; dropping it` — no `preparing`, no ExoPlayer init, and the detail screen stays on top |
 
 ### Known gaps
 

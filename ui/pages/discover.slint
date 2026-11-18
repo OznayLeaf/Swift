@@ -73,7 +73,8 @@ export component DiscoverPage inherits Rectangle {
     callback open(int, int);
     callback retry;
 
-    background: Theme.bg;
+    // Transparent: the window paints the blurred artwork behind every page.
+    background: transparent;
 
     property <float> enter: 0;
     opacity: root.enter;
@@ -133,43 +134,38 @@ export component DiscoverPage inherits Rectangle {
                 border-radius: 23px;
                 background: Theme.surface;
 
-                HorizontalLayout {
-                    padding-left: Theme.space-4;
-                    padding-right: Theme.space-3;
-                    spacing: Theme.space-2;
+                // Explicit positions: a layout here collapsed to its content
+                // and centred the glyph in the middle of the field.
+                LineIcon {
+                    glyph: "M10.6 3 a7.6 7.6 0 1 0 0 15.2 a7.6 7.6 0 1 0 0 -15.2 Z M16.4 16.4 L21 21";
+                    tint: Theme.text-secondary;
+                    size: 19px;
+                    x: Theme.space-4;
+                    y: (parent.height - self.height) / 2;
+                }
 
-                    LineIcon {
-                        glyph: "M10.6 3 a7.6 7.6 0 1 0 0 15.2 a7.6 7.6 0 1 0 0 -15.2 Z M16.4 16.4 L21 21";
-                        tint: Theme.text-secondary;
-                        size: 19px;
-                        y: (parent.height - self.height) / 2;
-                    }
+                TextInput {
+                    x: Theme.space-4 + 19px + Theme.space-2;
+                    width: parent.width - self.x - Theme.space-3;
+                    height: 100%;
+                    text <=> root.query;
+                    color: Theme.text-primary;
+                    font-size: 15px;
+                    vertical-alignment: center;
+                    single-line: true;
+                    edited => { root.query-edited(root.query); }
+                    accepted => { root.search-submitted(); }
+                }
 
-                    Rectangle {
-                        horizontal-stretch: 1;
-
-                        TextInput {
-                            text <=> root.query;
-                            color: Theme.text-primary;
-                            font-size: 15px;
-                            vertical-alignment: center;
-                            width: parent.width;
-                            height: parent.height;
-                            single-line: true;
-                            edited => { root.query-edited(root.query); }
-                            accepted => { root.search-submitted(); }
-                        }
-
-                        if root.query == "" : Text {
-                            text: "Search movies and shows";
-                            color: Theme.text-secondary;
-                            font-size: 15px;
-                            vertical-alignment: center;
-                            width: parent.width;
-                            height: parent.height;
-                            overflow: elide;
-                        }
-                    }
+                if root.query == "" : Text {
+                    x: Theme.space-4 + 19px + Theme.space-2;
+                    width: parent.width - self.x - Theme.space-3;
+                    height: 100%;
+                    text: "Search movies and shows";
+                    color: Theme.text-secondary;
+                    font-size: 15px;
+                    vertical-alignment: center;
+                    overflow: elide;
                 }
             }
         }
@@ -192,7 +188,8 @@ export component DiscoverPage inherits Rectangle {
                 width: root.width;
                 padding-left: Theme.safe-left + Theme.space-4;
                 padding-right: Theme.safe-right + Theme.space-4;
-                padding-bottom: Theme.space-6;
+                // Leaves room for the floating navigation pill.
+                padding-bottom: Theme.space-6 + 112px;
                 spacing: Theme.space-4;
 
                 property <length> cell-width: (root.width - Theme.safe-left - Theme.safe-right
@@ -272,7 +269,10 @@ export component DiscoverPage inherits Rectangle {
         width: 100%;
         height: min(parent.height * 0.78, 640px);
         border-radius: Theme.radius-sheet;
-        background: Theme.surface-elevated;
+        // Glass: the blurred page backdrop reads through the sheet.
+        background: #23232BE6;
+        border-width: 1px;
+        border-color: #FFFFFF1F;
         visible: root.filter-open;
 
         animate y { duration: Theme.motion-slow; easing: ease-out; }

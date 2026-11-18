@@ -28,6 +28,10 @@ export component MainWindow inherits Window {
 
     in-out property <int> current-tab: 0;
 
+    // The blurred artwork behind every page: the featured slide on Home, the
+    // title's own backdrop while its detail page is open.
+    in-out property <image> backdrop;
+
     // ---------------------------------------------------------------- home ---
     in-out property <[HeroData]> home-hero;
     in-out property <int> home-hero-index: 0;
@@ -42,6 +46,7 @@ export component MainWindow inherits Window {
     callback home-open(string, int);
     callback home-search;
     callback home-retry;
+    callback hero-changed(int);
 
     // ------------------------------------------------------------ discover ---
     in-out property <string> search-query: "";
@@ -145,9 +150,30 @@ export component MainWindow inherits Window {
     callback player-pick-audio(int);
     callback player-next;
 
-    VerticalLayout {
-        padding-bottom: Theme.safe-bottom + Theme.space-1;
+    // The backdrop layer: the blurred artwork, then a scrim strong enough that
+    // text stays readable over a bright frame.
+    Rectangle {
+        x: 0;
+        y: 0;
+        width: 100%;
+        height: 100%;
+        background: Theme.bg;
 
+        Image {
+            source: root.backdrop;
+            width: 100%;
+            height: 100%;
+            image-fit: cover;
+        }
+
+        Rectangle {
+            width: 100%;
+            height: 100%;
+            background: @linear-gradient(180deg, #0A0A0CAB 0%, #0A0A0CEE 58%, #0A0A0CFA 100%);
+        }
+    }
+
+    VerticalLayout {
         Rectangle {
             vertical-stretch: 1;
 
@@ -165,6 +191,7 @@ export component MainWindow inherits Window {
                 open(heading, card) => { root.home-open(heading, card); }
                 search => { root.home-search(); }
                 retry => { root.home-retry(); }
+                hero-changed(index) => { root.hero-changed(index); }
             }
 
             if root.current-tab == 1: DiscoverPage {
@@ -219,10 +246,19 @@ export component MainWindow inherits Window {
             }
         }
 
-        TabBar {
-            current: root.current-tab;
-            selected(tab) => { root.current-tab = tab; }
-        }
+    }
+
+    // Floating glass pill: it hovers over the content instead of owning a solid
+    // strip at the bottom of the window. Hidden while a full-screen page covers
+    // the tabs, since those pages are transparent and would show it through.
+    if !(root.detail-open || root.player-open) : TabBar {
+        x: Theme.safe-left + Theme.space-4;
+        width: root.width - Theme.safe-left - Theme.safe-right - Theme.space-4 * 2;
+        height: 62px;
+        // Clear of the gesture bar, which the window insets do not always report.
+        y: root.height - Theme.safe-bottom - self.height - 40px;
+        current: root.current-tab;
+        selected(tab) => { root.current-tab = tab; }
     }
 
     if root.detail-open : DetailPage {

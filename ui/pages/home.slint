@@ -21,8 +21,10 @@ export component HomePage inherits Rectangle {
     callback see-all;
     callback search;
     callback retry;
+    callback hero-changed(int);
 
-    background: Theme.bg;
+    // Transparent: the window paints the blurred artwork behind every page.
+    background: transparent;
     property <float> enter: 0;
     opacity: root.enter;
     animate enter { duration: Theme.motion-slow; easing: ease-out; }
@@ -42,6 +44,11 @@ export component HomePage inherits Rectangle {
         }
     }
 
+    // Whoever paints the backdrop follows the visible slide, including when a
+    // slide's blurred artwork lands after the carousel already moved on.
+    changed hero-index => { root.hero-changed(root.hero-index); }
+    changed hero => { root.hero-changed(root.hero-index); }
+
     Flickable {
         interactive: true;
         content-width: self.width;
@@ -50,7 +57,8 @@ export component HomePage inherits Rectangle {
         content := VerticalLayout {
             width: root.width;
             padding-top: Theme.safe-top + Theme.space-3;
-            padding-bottom: Theme.space-6;
+            // Leaves room for the floating navigation pill.
+            padding-bottom: Theme.space-6 + 112px;
             spacing: Theme.space-5;
 
             // Header: title on the left, search shortcut on the right.

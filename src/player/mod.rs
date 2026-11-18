@@ -21,6 +21,10 @@ use crate::MainWindow;
 mod bridge;
 
 static OPEN: AtomicBool = AtomicBool::new(false);
+/// Bumped on every open and every close. A resolve that finishes after the
+/// player was closed — or after another title was opened — compares the epoch
+/// it captured and drops its result, so nothing starts playing over the tabs.
+static OPEN_EPOCH: AtomicU64 = AtomicU64::new(0);
 static UI: OnceLock<Weak<MainWindow>> = OnceLock::new();
 static SESSION: Mutex<Option<Session>> = Mutex::new(None);
 
@@ -282,6 +286,7 @@ pub fn open_entry(ui: &Weak<MainWindow>, entry: Entry) {
 
 pub fn open_target(ui: &Weak<MainWindow>, target: Target, start_ms: u64) {
     OPEN.store(true, Ordering::Relaxed);
+    let epoch = OPEN_EPOCH.fetch_add(1, Ordering::Relaxed) + 1;
     *SESSION.lock().unwrap_or_else(|p| p.into_inner()) = None;
     CONTROLS_EPOCH.fetch_add(1, Ordering::Relaxed);
 
@@ -341,6 +346,13 @@ pub fn open_target(ui: &Weak<MainWindow>, target: Target, start_ms: u64) {
                 provider.resolve_episode(id, season, episode).await
             }
         };
+
+        // Leaving the player while the engine was still resolving must not
+        // start a session: the platform player would play with no page over it.
+        if !is_open() || OPEN_EPOCH.load(Ordering::Relaxed) != epoch {
+            log::info!("resolve finished after the player closed; dropping it");
+            return;
+        }
 
         match resolved {
             Ok(media) => {
@@ -521,6 +533,9 @@ fn quality_score(quality: &str) -> u32 {
 // ---------------------------------------------------------- preparing ------
 
 fn prepare_current(start_ms: u64) {
+    if !is_open() {
+        return;
+    }
     let payload = {
         let session = SESSION.lock().unwrap_or_else(|p| p.into_inner());
         let Some(session) = session.as_ref() else { return };
@@ -979,6 +994,7 @@ fn play_next(ui: &Weak<MainWindow>) {
 fn retry(ui: &Weak<MainWindow>) {
     *SESSION.lock().unwrap_or_else(|p| p.into_inner()) = None;
     OPEN.store(false, Ordering::Relaxed);
+    OPEN_EPOCH.fetch_add(1, Ordering::Relaxed);
     let _ = ui.upgrade_in_event_loop(|ui| ui.set_player_open(false));
 }
 
@@ -1039,6 +1055,7 @@ fn close(ui: &Weak<MainWindow>) {
     // Persist before tearing the player down: this is the "exit" save.
     save_progress(true);
     OPEN.store(false, Ordering::Relaxed);
+    OPEN_EPOCH.fetch_add(1, Ordering::Relaxed);
     *SESSION.lock().unwrap_or_else(|p| p.into_inner()) = None;
     CONTROLS_EPOCH.fetch_add(1, Ordering::Relaxed);
     bridge::release();

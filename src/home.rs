@@ -27,6 +27,8 @@ use crate::{CatalogRow, HeroData, MainWindow, Poster};
 const ROW_LIMIT: usize = 14;
 const HERO_COUNT: usize = 5;
 const POSTER_CONCURRENCY: usize = 4;
+/// Width of the blurred app backdrop. Small enough that the box blur is free.
+const BACKDROP_BLUR_WIDTH: u32 = 96;
 
 const SAVED_HEADING: &str = "Your Saved";
 const MOVIES_HEADING: &str = "Suggested Movies";
@@ -145,6 +147,15 @@ pub fn start(ui: &MainWindow) {
         }
     });
 
+    // The banner rotates on its own (and the backdrops land later), so the app
+    // backdrop follows whichever slide Home is actually showing.
+    let weak_for_backdrop = weak.clone();
+    ui.on_hero_changed(move |_index| {
+        if let Some(ui) = weak_for_backdrop.upgrade() {
+            publish_backdrop(&ui);
+        }
+    });
+
     let weak_for_search = weak.clone();
     ui.on_home_search(move || {
         let _ = weak_for_search.upgrade_in_event_loop(|ui| {
@@ -192,6 +203,20 @@ pub fn refresh_saved(ui: &Weak<MainWindow>) {
                 patch_poster(&ui, SAVED_HEADING, id, image);
             });
         });
+    }
+}
+
+/// Sets the window backdrop from the featured slide Home is showing. A no-op
+/// while that slide has no blurred artwork yet. UI thread only.
+pub fn publish_backdrop(ui: &MainWindow) {
+    let hero = ui.get_home_hero();
+    let count = hero.row_count();
+    if count == 0 {
+        return;
+    }
+    let index = (ui.get_home_hero_index().max(0) as usize) % count as usize;
+    if let Some(slide) = hero.row_data(index) {
+        ui.set_backdrop(slide.blur.clone());
     }
 }
 
@@ -320,6 +345,7 @@ fn load(ui: Weak<MainWindow>) {
                         meta: title.meta_line().into(),
                         overview: title.overview.as_str().into(),
                         backdrop: Image::default(),
+                        blur: Image::default(),
                     })
                     .collect();
                 HERO.with(|hero| *hero.borrow_mut() = slides_for_ui.clone());
@@ -343,6 +369,7 @@ fn load(ui: Weak<MainWindow>) {
                     };
                     let _ = weak.upgrade_in_event_loop(move |ui| {
                         let image = decoded.to_slint_image();
+                        let blur = decoded.blurred(BACKDROP_BLUR_WIDTH).to_slint_image();
                         let hero = ui.get_home_hero();
                         let Some(model) = hero.as_any().downcast_ref::<VecModel<HeroData>>() else {
                             return;
@@ -351,10 +378,12 @@ fn load(ui: Weak<MainWindow>) {
                             if let Some(mut slide) = model.row_data(index) {
                                 if slide.id == id {
                                     slide.backdrop = image.clone();
+                                    slide.blur = blur.clone();
                                     model.set_row_data(index, slide);
                                 }
                             }
                         }
+                        publish_backdrop(&ui);
                     });
                 });
             }

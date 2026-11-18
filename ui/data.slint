@@ -44,6 +44,8 @@ export struct DetailData {
     overview: string,
     genres: string,
     backdrop: image,
+    // The same artwork, blurred and tiny, painted behind the whole screen.
+    blur: image,
     // "8.6"; empty when TMDb has no vote.
     rating: string,
 }
@@ -55,4 +57,6 @@ export struct HeroData {
     meta: string,
     overview: string,
     backdrop: image,
+    // The same artwork, blurred and tiny, painted behind the whole app.
+    blur: image,
 }

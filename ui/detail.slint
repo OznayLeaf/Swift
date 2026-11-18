@@ -20,6 +20,7 @@ export component DetailPage inherits Rectangle {
     callback select-season(int);
     callback episode-click(int);
 
+    // Opaque: this screen covers the tabs, so Home must not show through it.
     background: Theme.bg;
 
     // 0 = About, 1 = Episodes (TV only).
@@ -33,6 +34,28 @@ export component DetailPage inherits Rectangle {
         interval: 16ms;
         running: root.enter < 1;
         triggered => { root.enter = 1; }
+    }
+
+    // The title's own artwork, blurred, behind every section.
+    Rectangle {
+        x: 0;
+        y: 0;
+        width: 100%;
+        height: 100%;
+        background: Theme.bg;
+
+        Image {
+            source: root.detail.blur;
+            width: 100%;
+            height: 100%;
+            image-fit: cover;
+        }
+
+        Rectangle {
+            width: 100%;
+            height: 100%;
+            background: @linear-gradient(180deg, #0A0A0C99 0%, #0A0A0CEE 52%, #0A0A0CFA 100%);
+        }
     }
 
     Flickable {
@@ -60,7 +83,7 @@ export component DetailPage inherits Rectangle {
                 Rectangle {
                     width: 100%;
                     height: 100%;
-                    background: @linear-gradient(180deg, transparent 24%, Theme.bg 88%);
+                    background: @linear-gradient(180deg, transparent 24%, #0A0A0CE6 90%);
                 }
 
                 // Back button.
@@ -387,6 +410,7 @@ export component DetailPage inherits Rectangle {
                         HorizontalLayout {
                             spacing: 6px;
                             alignment: center;
+                            height: 26px;
                             Star { size: 13px; }
                             Text {
                                 text: root.detail.rating == "" ? "\u{2014}" : root.detail.rating;
@@ -397,35 +421,47 @@ export component DetailPage inherits Rectangle {
                         }
                     }
 
-                    // Rating card.
+                    // Rating card. Absolute positions: a layout child keeps its
+                    // preferred size and sits at the top of the row, which is what
+                    // put the star and the number off the same centre line.
                     Rectangle {
-                        height: 78px;
+                        height: 88px;
                         border-radius: Theme.radius-card;
-                        background: #14141A;
+                        background: #14141ACC;
+                        border-width: 1px;
+                        border-color: #FFFFFF14;
 
-                        HorizontalLayout {
-                            padding-left: Theme.space-4;
-                            padding-right: Theme.space-4;
-                            spacing: Theme.space-3;
+                        Star {
+                            size: 22px;
+                            x: Theme.space-4;
+                            y: (parent.height - self.height) / 2;
+                        }
 
-                            Star { size: 22px; y: (parent.height - self.height) / 2; }
+                        // Both lines are pinned: the number sits on the star's
+                        // centre band, the caption directly under it.
+                        Text {
+                            x: Theme.space-4 + 22px + Theme.space-3;
+                            y: 18px;
+                            width: parent.width - self.x - Theme.space-4;
+                            height: 34px;
+                            text: root.detail.rating == "" ? "Not rated yet" : root.detail.rating;
+                            color: Theme.text-primary;
+                            font-size: 24px;
+                            font-weight: Theme.weight-bold;
+                            vertical-alignment: center;
+                            overflow: elide;
+                        }
 
-                            VerticalLayout {
-                                alignment: center;
-                                spacing: 2px;
-
-                                Text {
-                                    text: root.detail.rating == "" ? "Not rated yet" : root.detail.rating;
-                                    color: Theme.text-primary;
-                                    font-size: 22px;
-                                    font-weight: Theme.weight-bold;
-                                }
-                                Text {
-                                    text: "TMDb rating";
-                                    color: Theme.text-secondary;
-                                    font-size: Theme.font-micro;
-                                }
-                            }
+                        Text {
+                            x: Theme.space-4 + 22px + Theme.space-3;
+                            y: 52px;
+                            width: parent.width - self.x - Theme.space-4;
+                            height: 16px;
+                            text: "TMDb rating";
+                            color: Theme.text-secondary;
+                            font-size: Theme.font-micro;
+                            vertical-alignment: center;
+                            overflow: elide;
                         }
                     }
                 }

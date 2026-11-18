@@ -1,9 +1,10 @@
 // Design tokens for the redesigned UI.
 //
-// Near-black canvas, one solid surface tone for cards and controls, white for
-// the primary action and a single blue accent. Solid surfaces only: no blur,
-// no glass. The only gradients are image treatments (a backdrop fading into the
-// canvas), never a translucent panel.
+// Near-black canvas, one surface tone for cards and controls, white for the
+// primary action and a single blue accent. Every page paints a blurred copy of
+// the current artwork behind its content; the floating navigation pill, the
+// filter picker and the settings groups are translucent so that backdrop reads
+// through them. Gradients are scrims over imagery, never decoration.
 export global Theme {
     in-out property <bool> dark: true;
     // Set from the Settings screen; every animation below collapses to 0 when

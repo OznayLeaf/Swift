@@ -140,7 +140,7 @@ fn apply_detail(ui: &MainWindow, detail: Detail) {
         .collect();
     let first_season = detail.seasons.first().map(|season| season.number).unwrap_or(1);
 
-    ui.set_detail(detail_data(&detail, Image::default()));
+    ui.set_detail(detail_data(&detail, Image::default(), Image::default()));
     ui.set_detail_saved(saved);
     ui.set_detail_season(first_season as i32);
     ui.set_detail_seasons(ModelRc::new(VecModel::from(seasons)));
@@ -168,7 +168,7 @@ fn apply_detail(ui: &MainWindow, detail: Detail) {
     }
 }
 
-fn detail_data(detail: &Detail, backdrop: Image) -> DetailData {
+fn detail_data(detail: &Detail, backdrop: Image, blur: Image) -> DetailData {
     let mut meta: Vec<String> = Vec::new();
     if let Some(year) = detail.year {
         meta.push(year.to_string());
@@ -189,6 +189,7 @@ fn detail_data(detail: &Detail, backdrop: Image) -> DetailData {
         overview: detail.overview.as_str().into(),
         genres: detail.genre_line().into(),
         backdrop,
+        blur,
         rating: if detail.rating > 0.0 {
             format!("{:.1}", detail.rating).into()
         } else {
@@ -220,12 +221,15 @@ fn load_backdrop(ui: &MainWindow, kind: MediaKind, path: String) {
             Ok(decoded) => {
                 let _ = weak.upgrade_in_event_loop(move |ui| {
                     let image = decoded.to_slint_image();
+                    // The page paints this behind its own content, so the
+                    // sections sit on the title's colour rather than on black.
+                    let blur = decoded.blurred(96).to_slint_image();
                     STATE.with(|state| {
                         let state = state.borrow();
                         let Some(detail) = state.detail.as_ref() else {
                             return;
                         };
-                        ui.set_detail(detail_data(detail, image));
+                        ui.set_detail(detail_data(detail, image, blur));
                     });
                     let _ = kind;
                 });
