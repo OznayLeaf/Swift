@@ -185,6 +185,16 @@ impl Decoded {
             pixels = box_pass(&pixels, width, height, 2, false);
         }
 
+        // A quarter more saturation than the artwork has. Blurring averages
+        // colours into a grey wash and the scrim on top mutes it further, so
+        // the backdrop needs a nudge to still read as the poster's palette.
+        for pixel in pixels.iter_mut() {
+            let luma = 0.2126 * pixel[0] + 0.7152 * pixel[1] + 0.0722 * pixel[2];
+            for channel in pixel.iter_mut() {
+                *channel = (luma + (*channel - luma) * 1.25).clamp(0.0, 255.0);
+            }
+        }
+
         let rgba = pixels
             .iter()
             .flat_map(|pixel| [pixel[0] as u8, pixel[1] as u8, pixel[2] as u8, 255])

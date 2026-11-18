@@ -1,6 +1,6 @@
 import { Theme } from "../theme.slint";
 import { Poster } from "../data.slint";
-import { Star } from "icons.slint";
+import { EyeBadge, Star } from "icons.slint";
 
 // Artwork tiles are laid out at their final size before the image arrives, so
 // rows and grids never jump. Each card fades and lifts into place once, which
@@ -40,6 +40,12 @@ export component ShelfCard inherits Reveal {
                 width: 100%;
                 height: 100%;
                 image-fit: cover;
+            }
+
+            if root.data.watched : EyeBadge {
+                size: 26px;
+                x: parent.width - self.width - 8px;
+                y: 8px;
             }
         }
 
@@ -105,6 +111,12 @@ export component GridCard inherits Reveal {
                 width: 100%;
                 height: 100%;
                 image-fit: cover;
+            }
+
+            if root.data.watched : EyeBadge {
+                size: 28px;
+                x: parent.width - self.width - 8px;
+                y: 8px;
             }
         }
 

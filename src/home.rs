@@ -62,21 +62,10 @@ pub fn certificate_params(kind: MediaKind) -> Vec<(String, String)> {
     ]
 }
 
-/// A discover request that respects the mature filter. Sexual keywords are
-/// excluded rather than restricted certifications, so a violence-only adult
-/// title stays in the catalogue.
-pub fn discover_request(
-    kind: MediaKind,
-    params: Vec<(String, String)>,
-    mature: bool,
-) -> ListRequest {
-    let mut params = params;
-    if mature {
-        params.push((
-            "without_keywords".to_string(),
-            crate::mature::without_keywords(),
-        ));
-    }
+/// A discover request. The mature filter is not a TMDb parameter any more: it
+/// reads IMDb's parents guide per title (`mature::filter`), which no list
+/// endpoint can pre-apply.
+pub fn discover_request(kind: MediaKind, params: Vec<(String, String)>) -> ListRequest {
     ListRequest {
         kind,
         path: match kind {
@@ -221,8 +210,43 @@ pub fn publish_backdrop(ui: &MainWindow) {
     }
     let index = (ui.get_home_hero_index().max(0) as usize) % count as usize;
     if let Some(slide) = hero.row_data(index) {
-        ui.set_backdrop(slide.blur.clone());
+        let next = slide.blur.clone();
+        // `backdrop` is what the window paints and `backdrop-prev` is what it
+        // fades out from; the window animates the crossfade (D51).
+        let current = ui.get_backdrop();
+        if current.size().width > 0 {
+            ui.set_backdrop_prev(current);
+        }
+        ui.set_backdrop(next);
     }
+}
+
+/// Re-reads the watched store onto the cards already on screen, so a finished
+/// episode grows its eye without the page reloading its artwork.
+pub fn refresh_marks(ui: &Weak<MainWindow>) {
+    let ui = ui.clone();
+    let _ = ui.upgrade_in_event_loop(|ui| {
+        let store = crate::storage::watched::store();
+        let rows = ui.get_home_rows();
+        for index in 0..rows.row_count() {
+            let Some(row) = rows.row_data(index) else { continue };
+            let Some(items) = row.items.as_any().downcast_ref::<VecModel<Poster>>() else {
+                continue;
+            };
+            for card in 0..items.row_count() {
+                if let Some(mut poster) = items.row_data(card) {
+                    let watched = store.has_title(
+                        poster.id.max(0) as u64,
+                        MediaKind::from_code(poster.kind),
+                    );
+                    if poster.watched != watched {
+                        poster.watched = watched;
+                        items.set_row_data(card, poster);
+                    }
+                }
+            }
+        }
+    });
 }
 
 /// Publishes the shelf models from the thread-local state. UI thread only.
@@ -275,7 +299,7 @@ fn hero_requests() -> Vec<ListRequest> {
     for kind in [MediaKind::Movie, MediaKind::Tv] {
         let mut params = vec![("sort_by".to_string(), "popularity.desc".to_string())];
         params.extend(certificate_params(kind));
-        requests.push(discover_request(kind, params, false));
+        requests.push(discover_request(kind, params));
     }
     requests
 }
@@ -390,12 +414,10 @@ fn load(ui: Weak<MainWindow>) {
         discover_request(
             MediaKind::Movie,
             vec![("sort_by".into(), "popularity.desc".into())],
-            mature,
         ),
         discover_request(
             MediaKind::Tv,
             vec![("sort_by".into(), "popularity.desc".into())],
-            mature,
         ),
     );
     for (heading, request) in [(MOVIES_HEADING, movies), (TV_HEADING, tv)] {
@@ -403,7 +425,7 @@ fn load(ui: Weak<MainWindow>) {
         let loader = loader.clone();
         let ui = ui.clone();
         crate::app::runtime().spawn(async move {
-            let titles = match client.fetch(&request).await {
+            let mut titles = match client.fetch(&request).await {
                 Ok(titles) => titles,
                 Err(error) => {
                     log::warn!("{heading} failed: {error}");
@@ -411,6 +433,9 @@ fn load(ui: Weak<MainWindow>) {
                     return;
                 }
             };
+            if mature {
+                titles = crate::mature::filter(client.clone(), titles).await;
+            }
             let titles_for_ui = titles.clone();
             let ui_for_ui = ui.clone();
             let _ = ui.upgrade_in_event_loop(move |ui| {

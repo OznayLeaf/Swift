@@ -161,6 +161,11 @@ pub fn set_orientation_locked(locked: bool) {
     call("setOrientationLocked", "(Z)V", &[JValue::Bool(locked as u8)]);
 }
 
+/// Widescreen while the player is up, whatever the device is doing.
+pub fn set_landscape(on: bool) {
+    call("setPlayerLandscape", "(Z)V", &[JValue::Bool(on as u8)]);
+}
+
 pub fn release() {
     call("release", "()V", &[]);
 }

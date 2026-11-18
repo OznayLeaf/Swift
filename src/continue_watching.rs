@@ -53,6 +53,8 @@ pub fn refresh(ui: &Weak<MainWindow>) {
                 meta: meta_line(entry).into(),
                 rating: SharedString::new(),
                 tag: SharedString::new(),
+                // Resume-only row: nothing in it has been finished.
+                watched: false,
                 poster: Image::default(),
             })
             .collect();

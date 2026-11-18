@@ -11,6 +11,8 @@ export struct Poster {
     rating: string,
     // "Movie" / "Show" — the chip under a grid card.
     tag: string,
+    // A finished film, or a show with a finished episode: the yellow eye.
+    watched: bool,
     poster: image,
 }
 
@@ -29,6 +31,9 @@ export struct EpisodeRow {
     title: string,
     meta: string,
     still: image,
+    // Tiny blur of the same still, painted under the frosted row surface.
+    blur: image,
+    watched: bool,
 }
 
 // Everything the detail screen shows at once, so one property update redraws

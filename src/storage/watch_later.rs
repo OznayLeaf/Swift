@@ -55,6 +55,8 @@ impl Entry {
             poster_path: self.poster_path.clone(),
             backdrop_path: None,
             rating: self.rating,
+            popularity: 0.0,
+            genre_ids: Vec::new(),
             certification: None,
         }
     }

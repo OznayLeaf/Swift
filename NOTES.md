@@ -439,9 +439,14 @@ because every page changed shape.
   `PillLabel` measures the label (`preferred-width`) and centres both halves from that width; icon-only
   buttons centre on their parent's box; the nav pill pins its icon at 11dp and its label at 38dp
   instead of leaning on padding.
-- **D47 — mature means sexual.** The filter used to cap certifications, which hid every R title. It now
-  excludes TMDb keywords for sexual content: `without_keywords` on discover, keyword names for search,
-  which TMDb cannot filter. *Hereditary* (R, violence) stays, *Eyes Wide Shut* (R, erotic) goes.
+- **D47 — mature means IMDb's sex & nudity rating.** Capping certifications hid every R title, and
+  dropping TMDb keywords could be routed around (the tags are community-maintained). The filter now reads
+  IMDb's own parents guide: TMDb `/external_ids` gives the `tt` id, then one batched POST to
+  `api.graphql.imdb.com` fetches `parentsGuide.categories[]` for all of them at once. The `NUDITY`
+  category is "Sex & Nudity"; Mild, Moderate or Severe (`NONE=0, MILD=1, MODERATE=2, SEVERE=3`) blocks the
+  title, and a title whose guide has no rating yet is kept rather than dropped. IMDb's HTML pages answer
+  bots with a 202 and no body and its GraphQL introspection is closed, so the aliased query is the only
+  way in. Guides are cached in `parental.json` and external ids for 30 days.
 - **D48 — banners are always PG-13.** The carousel asks discover for `certification.lte` PG-13 / TV-14
   whatever the mature setting says: the first thing on screen never shows adult material.
 - **D49 — the filter sheet is a spring.** `sheet` runs 0 (closed) to 1 (open) through a damped spring
@@ -450,6 +455,34 @@ because every page changed shape.
 - **D50 — shows open on their episodes.** `detail-start-tab` comes from the media kind and seeds the
   page's tab directly; a `changed` handler alone never fired, because Slint builds the page after Rust
   has already set the property.
+- **D51 — Discover fills itself, and ranks what it fills with.** Each displayed page pulls two TMDb
+  pages, interleaves them, and sends them through `recommend::rank`: 55% rating, 25% freshness, 20% log
+  popularity, deduplicated, finished titles dropped, and at most two titles per genre until 75% of the
+  page is filled, 20 cards a page. A 400ms timer loads the next page as the grid nears its end, so
+  scrolling never runs dry.
+- **D52 — the filter sheet is opaque black and full height.** It runs from `sheet-top` to the very bottom
+  of the screen (`#000000E6`) while only its contents stop above the nav pill (`nav-clearance` = 82px +
+  safe bottom), so the sheet is a backdrop and the buttons are never under the bar. The spring moved to
+  stiffness 270 / damping 21, which keeps the ~0.64 damping ratio and settles in two thirds of the time.
+- **D53 — watched means 90%.** `storage::watched` keeps finished titles (a movie, or a season + episode)
+  in `watched.json`; the player marks at `WATCHED_FRACTION = 0.90`, and both the home shelves and the
+  episode rows paint a yellow `EyeBadge` in their top-right corner.
+- **D54 — playback is landscape.** `PlayerBridge.setPlayerLandscape` asks for sensor landscape while a
+  player is open and restores portrait when it closes. The bars slim to 44dp / 96dp once `width > height`,
+  and Kotlin reserves the same two heights around the video surface, so the picture is not cropped.
+- **D55 — every rendition is offered.** `AUTO_MAX_HEIGHT` is 0, so Auto no longer caps the ladder at
+  720p and the Quality menu lists whatever the stream declares — 480p / 720p / 1080p / 1440p when they
+  exist.
+- **D56 — seeking is optimistic.** `commit_seek` moves the bar's fraction at once and arms a guard that
+  keeps the next playhead ticks from dragging the thumb back to the pre-seek position, so a skip no longer
+  jumps to the end of the track and corrects itself.
+- **D57 — the hero carousel swipes, and backdrops dissolve.** A `SwipeGestureHandler` over the strip of
+  hero cards follows the finger and snaps to a slide; the backdrop underneath fades through two images
+  (`backdrop-prev` under a `backdrop-fade` opacity animated over `motion-hero`, 420ms) instead of cutting.
+  Blurred artwork is also saturated 1.25×, which is what makes the posters behind the pages read.
+- **D58 — episode rows and season chips are frosted.** The detail page paints each row's own still,
+  blurred at 96px in Rust, under a `#0A0A0C99` wash, and the chips reuse the poster's blur, so the rows
+  read as separate buttons without leaving the app's translucent style.
 
 ### Verified on the emulator
 
@@ -475,12 +508,21 @@ because every page changed shape.
 | Filter sheet | Six options per category in a three-column grid, `See more..` expands to all of them, `See less..` folds them back, and Reset / Show results sit above the nav pill |
 | Mature filter | With it on, *Eyes Wide Shut* returns "No results" while *Hereditary* (R, horror) still lists; the switch logs `mature content filter: true/false` and reloads both pages |
 | Player | Centred three-dot throbber while loading, round transport controls, white play button, Audio/Subtitles/Quality pills on the app's near-black |
+| Player menu | Quality pill opens its sheet with Auto / 720p / 480p on this stream; the rows highlight across the sheet and a tap picks one |
+| Landscape | The player opens rotated, bars slim to 44dp / 96dp, and taps land on Play, the seek bar and the menu pills where they are drawn |
+| Watched | Playing *Heart of the Beast* past 90% writes it to `watched.json` and its Home poster takes the yellow eye badge; back from the player returns to its detail page |
+| Filter sheet | Opaque black panel from the sheet's top to the bottom of the screen, options and buttons above the nav pill, opening noticeably quicker |
+| Discover | Grid is ranked and mixed; `discover reload` pages itself as the grid nears its end |
+| Banner | Swiping the hero strip follows the finger and lands on the next slide; the backdrop behind it dissolves instead of cutting |
 
 ### Known gaps
 
-- The mature filter reads TMDb keywords, which are community-maintained: a title whose tags leave out
-  its sexual content (*Fifty Shades of Grey* carries none) can still slip through. TMDb publishes no
-  content descriptors to read instead.
+- The mature filter reads IMDb's parents guide, which is user-contributed and sometimes unrated; an
+  unreleased or unrated title is kept, because blocking every unknown would empty the catalogue.
+- The Quality ladder can only be checked against what the source declares: this test stream carries just
+  `video=720,480`, so 1080p and 1440p are listed when a source has them but were not seen on this one.
+- The filter sheet's spring speed and the backdrop dissolve were checked by eye, not measured frame by
+  frame (the emulator's software GL makes timing unrepresentative anyway).
 - Some catalogue titles fail to resolve (`Could not reach the engine: HTTP 400 Bad Request`) — a
   provider-side miss for that title, shown as a retryable player error.
 - The detail screen has About and Episodes tabs only: TMDb would need a credits request for a Cast

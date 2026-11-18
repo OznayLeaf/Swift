@@ -24,6 +24,8 @@ pub fn rating_text(title: &Title) -> String {
 
 /// Shelf card: title, year · rating and no chip.
 pub fn shelf_poster(title: &Title) -> Poster {
+    // Any finished film or episode puts the eye on the artwork.
+    let watched = crate::storage::watched::store().has_title(title.id, title.kind);
     Poster {
         id: title.id as i32,
         kind: title.kind.code(),
@@ -31,6 +33,7 @@ pub fn shelf_poster(title: &Title) -> Poster {
         meta: title.meta_line().into(),
         rating: rating_text(title).into(),
         tag: SharedString::new(),
+        watched,
         poster: Image::default(),
     }
 }

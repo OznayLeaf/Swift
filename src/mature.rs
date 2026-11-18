@@ -1,124 +1,77 @@
 //! The "Block mature content" filter.
 //!
-//! TMDb publishes no content descriptors: the "for sexual content" half of a
-//! certification never leaves the ratings board. What it does publish is
-//! keywords, and those are what the switch keys off. A title is blocked when
-//! TMDb tags it with a sexual keyword, whatever its age rating — so an R-rated
-//! horror film survives the filter and an R-rated erotic thriller does not.
+//! The decision comes from IMDb's parents guide, not from a keyword list: a
+//! title is blocked when IMDb rates its *Sex & Nudity* content at Mild or above
+//! (`parental.rs`). Age certifications are deliberately not consulted — an
+//! R-rated horror film with no sexual content stays, an R-rated erotic thriller
+//! does not.
 //!
-//! Discover filters this server-side with `without_keywords`; search has no
-//! such parameter, so it checks the keyword names per result instead.
+//! A page is twenty titles, so a lookup costs one TMDb `external_ids` request
+//! per title plus one batched IMDb query. Both answers are cached on disk for a
+//! month, which is why a page is filtered for free the second time it is shown.
 
-/// Keyword ids excluded by `without_keywords`. These are the ids TMDb actually
-/// applies to erotic titles, verified against the live API.
-pub const SEXUAL_KEYWORD_IDS: &[u32] = &[
-    459,    // sexual obsession
-    549,    // prostitute
-    570,    // rape
-    739,    // sexual abuse
-    1664,   // eroticism
-    1817,   // orgy
-    3182,   // seduction
-    4378,   // striptease
-    6593,   // stripper
-    7344,   // porn star
-    11254,  // loss of virginity
-    11275,  // erotic dance
-    11534,  // sexual violence
-    13059,  // prostitution
-    14794,  // lust
-    33841,  // incest
-    41404,  // sexual desire
-    155139, // porn parody
-    155301, // rough sex
-    155691, // erotic vignettes
-    156777, // teenage sexuality
-    158713, // bdsm
-    159595, // sexual torture
-    166136, // virtual sex
-    170827, // sex comedy
-    178649, // voyeurism
-    187522, // porn magazine
-    190327, // sexual assault
-    195997, // adult filmmaking
-    207767, // erotic thriller
-    217311, // sex party
-    220108, // sexual behavior
-    256466, // erotic
-    256603, // erotic masseuse
-    267122, // sex
-    281741, // nudity
-    298666, // erotic romance
-    302868, // erotic comedy
-    337325, // erotic anthology
-    352503, // erotic theater
-    354470, // sex scene
-    385955, // porn
-];
+use std::sync::Arc;
 
-/// `without_keywords` wants pipe-separated ids for "exclude any of these".
-pub fn without_keywords() -> String {
-    SEXUAL_KEYWORD_IDS
-        .iter()
-        .map(|id| id.to_string())
-        .collect::<Vec<_>>()
-        .join("|")
-}
+use crate::models::Title;
+use crate::tmdb::Client;
 
-/// Keyword names that mark on-screen sexual content. Matched word for word, so
-/// "bisexuality" is not caught by "sexuality" and "asexual" is not caught by
-/// "sexual".
-const SEXUAL_WORDS: &[&str] = &[
-    "sex",
-    "sexual",
-    "sexuality",
-    "sexy",
-    "erotic",
-    "erotica",
-    "eroticism",
-    "nude",
-    "nudity",
-    "porn",
-    "pornographic",
-    "pornography",
-    "lust",
-    "seduction",
-    "seductive",
-    "striptease",
-    "stripper",
-    "orgy",
-    "bdsm",
-    "bondage",
-    "incest",
-    "rape",
-    "prostitution",
-    "prostitute",
-    "hooker",
-    "virginity",
-    "voyeur",
-    "voyeurism",
-    "brothel",
-    "masturbation",
-    "fetish",
-    "lingerie",
-    "sexploitation",
-    "sadomasochism",
-    "nymphomania",
-    "swinger",
-];
+/// How many `external_ids` requests run at once. TMDb is happy with this and a
+/// page of twenty resolves in about a second on a cold cache.
+const CONCURRENCY: usize = 16;
 
-/// True when one keyword name describes sexual content.
-pub fn is_sexual(name: &str) -> bool {
-    name.to_lowercase()
-        .split(|character: char| !character.is_alphanumeric())
-        .filter(|word| !word.is_empty())
-        .any(|word| {
-            let singular = word.strip_suffix('s').unwrap_or(word);
-            SEXUAL_WORDS.contains(&word) || SEXUAL_WORDS.contains(&singular)
+/// Drops every title IMDb rates Mild or higher for sexual content. A title we
+/// could not resolve is kept: the filter hides what it knows about, it does not
+/// guess.
+pub async fn filter(client: Arc<Client>, titles: Vec<Title>) -> Vec<Title> {
+    if titles.is_empty() {
+        return titles;
+    }
+    let started = std::time::Instant::now();
+
+    let mut imdb_ids: Vec<Option<String>> = vec![None; titles.len()];
+    for (offset, chunk) in titles.chunks(CONCURRENCY).enumerate() {
+        let mut tasks = tokio::task::JoinSet::new();
+        for (index, title) in chunk.iter().enumerate() {
+            let client = client.clone();
+            let (id, kind) = (title.id, title.kind);
+            tasks.spawn(async move { (index, client.imdb_id(id, kind).await) });
+        }
+        while let Some(joined) = tasks.join_next().await {
+            if let Ok((index, found)) = joined {
+                imdb_ids[offset * CONCURRENCY + index] = found;
+            }
+        }
+    }
+
+    // One IMDb request for everything we have never asked about.
+    let mut unknown: Vec<String> = Vec::new();
+    for id in imdb_ids.iter().flatten() {
+        if crate::parental::cached(id).is_none() && !unknown.contains(id) {
+            unknown.push(id.clone());
+        }
+    }
+    if !unknown.is_empty() {
+        crate::parental::lookup(client.http(), &unknown).await;
+    }
+
+    let total = titles.len();
+    let kept: Vec<Title> = titles
+        .into_iter()
+        .zip(imdb_ids)
+        .filter(|(_, imdb_id)| match imdb_id {
+            Some(id) => crate::parental::cached(id)
+                .map(|level| !crate::parental::blocks(level))
+                .unwrap_or(true),
+            None => true,
         })
-}
+        .map(|(title, _)| title)
+        .collect();
 
-/// True when any of a title's keyword names describes sexual content.
-pub fn describes_sex(names: &[String]) -> bool {
-    names.iter().any(|name| is_sexual(name))
+    log::info!(
+        "mature filter: kept {} of {} titles in {} ms",
+        kept.len(),
+        total,
+        started.elapsed().as_millis()
+    );
+    kept
 }

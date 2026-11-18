@@ -106,6 +106,30 @@ export component PillLabel inherits Rectangle {
 
 }
 
+// The watched marker: a yellow eye in a dark disc, pinned to the top-right of
+// artwork that has been finished.
+export component EyeBadge inherits Rectangle {
+    in property <length> size: 26px;
+
+    width: size;
+    height: size;
+    border-radius: size / 2;
+    background: #0A0A0CC9;
+    border-width: 1px;
+    border-color: #FFFFFF1F;
+
+    Path {
+        width: parent.width * 0.62;
+        height: parent.height * 0.62;
+        x: (parent.width - self.width) / 2;
+        y: (parent.height - self.height) / 2;
+        viewbox-width: 24;
+        viewbox-height: 24;
+        fill: Theme.star;
+        commands: "M12 5 C16.4 5 20.3 8 22 12 C20.3 16 16.4 19 12 19 C7.6 19 3.7 16 2 12 C3.7 8 7.6 5 12 5 Z M12 8.6 a3.4 3.4 0 1 0 0 6.8 a3.4 3.4 0 1 0 0 -6.8 Z";
+    }
+}
+
 // A throbber for waiting states: three dots that light up in sequence. Built
 // from plain rectangles and a coarse timer, so it costs nothing per frame and
 // depends on no font, image or rotation support.

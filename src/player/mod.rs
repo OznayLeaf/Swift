@@ -28,8 +28,13 @@ static OPEN_EPOCH: AtomicU64 = AtomicU64::new(0);
 static UI: OnceLock<Weak<MainWindow>> = OnceLock::new();
 static SESSION: Mutex<Option<Session>> = Mutex::new(None);
 
-/// Cap used by `Auto` so the first frame arrives quickly; the menu can lift it.
-const AUTO_MAX_HEIGHT: u32 = 720;
+/// `Auto` means uncapped: ExoPlayer's adaptive selector already picks for the
+/// bandwidth. Capping here hid every rendition above the cap from the quality
+/// menu, which is why 1080p never appeared (D52).
+const AUTO_MAX_HEIGHT: u32 = 0;
+
+/// Played past this and the title counts as watched (D53).
+const WATCHED_FRACTION: f32 = 0.90;
 
 /// What is playing, so progress and Next Episode can work.
 #[derive(Debug, Clone)]
@@ -43,6 +48,9 @@ pub struct Target {
     pub episode_name: Option<String>,
     /// Next episode of the same show, when the detail screen knew it.
     pub next: Option<Box<Target>>,
+    /// Opened by tapping a Continue Watching card: leaving the player returns
+    /// to this title's detail page (D54).
+    pub from_continue: bool,
 }
 
 impl Target {
@@ -56,6 +64,7 @@ impl Target {
             episode: None,
             episode_name: None,
             next: None,
+            from_continue: false,
         }
     }
 
@@ -76,6 +85,20 @@ impl Target {
             episode: Some(episode),
             episode_name: Some(episode_name.to_string()),
             next: None,
+            from_continue: false,
+        }
+    }
+
+    /// The watched-store entry for exactly what played.
+    fn watched_entry(&self) -> crate::storage::watched::Entry {
+        crate::storage::watched::Entry {
+            id: self.id,
+            kind: self.kind,
+            name: self.name.clone(),
+            poster_path: self.poster_path.clone(),
+            season: self.season,
+            episode: self.episode,
+            watched_at: 0,
         }
     }
 
@@ -128,6 +151,10 @@ struct Session {
     /// Index into the quality menu (0 = Auto).
     quality: usize,
     qualities: Vec<u32>,
+    /// Target of the last seek and when it was issued. Ticks that still report
+    /// the old position are ignored until the player catches up, which is what
+    /// stopped the bar snapping to the end and back after a skip (D55).
+    seek: Option<(u64, std::time::Instant)>,
 }
 
 // Event kinds, mirrored in PlayerBridge.kt.
@@ -280,6 +307,7 @@ pub fn open_entry(ui: &Weak<MainWindow>, entry: Entry) {
         episode: entry.episode,
         episode_name: entry.episode_name.clone(),
         next: None,
+        from_continue: true,
     };
     open_target(ui, target, entry.position_ms);
 }
@@ -288,7 +316,11 @@ pub fn open_target(ui: &Weak<MainWindow>, target: Target, start_ms: u64) {
     OPEN.store(true, Ordering::Relaxed);
     let epoch = OPEN_EPOCH.fetch_add(1, Ordering::Relaxed) + 1;
     *SESSION.lock().unwrap_or_else(|p| p.into_inner()) = None;
+    *FINISHED.lock().unwrap_or_else(|p| p.into_inner()) = None;
     CONTROLS_EPOCH.fetch_add(1, Ordering::Relaxed);
+    // The app is portrait; watching is landscape. The activity stays alive
+    // across the rotation (configChanges), so this is just a request.
+    bridge::set_landscape(true);
 
     let label = match (target.season, target.episode) {
         (Some(season), Some(episode)) => match target.episode_name.as_deref() {
@@ -374,6 +406,7 @@ pub fn open_target(ui: &Weak<MainWindow>, target: Target, start_ms: u64) {
                     subtitle: 0,
                     quality: 0,
                     qualities: Vec::new(),
+                    seek: None,
                 });
 
                 let labels = subtitle_labels(&subtitles);
@@ -645,9 +678,11 @@ fn save_progress(force: bool) {
     let fraction = position as f32 / duration as f32;
     let key = (target.id, target.kind);
     let mut finished = FINISHED.lock().unwrap_or_else(|p| p.into_inner());
-    if fraction >= 0.95 {
+    if fraction >= WATCHED_FRACTION {
         if *finished != Some(key) {
+            // 90% is "watched": the resume entry goes, the eye arrives.
             progress().remove(target.id, target.kind);
+            crate::storage::watched::store().mark(target.watched_entry());
             log::info!("finished {} at {}%", target.name, (fraction * 100.0) as u32);
             *finished = Some(key);
         }
@@ -695,21 +730,27 @@ fn handle_event(ui: &MainWindow, kind: i32, a: u64, b: u64, message: String) {
 
     match kind {
         EVENT_READY => {
+            // `b` is where playback actually is: on a seek-induced READY this
+            // is the seek target, so the bar no longer jumps to the end.
             {
                 let mut session = SESSION.lock().unwrap_or_else(|p| p.into_inner());
                 if let Some(session) = session.as_mut() {
                     session.duration = a;
+                    if b > 0 {
+                        session.position = b;
+                    }
+                    session.seek = None;
                 }
             }
             ui.set_player_loading(false);
             ui.set_player_error(SharedString::new());
             ui.set_player_buffering(false);
-            set_progress(ui, a.max(0), a);
+            set_progress(ui, if b > 0 { b.min(a.max(1)) } else { 0 }, a);
             set_controls(ui, true);
             bridge::play();
         }
         EVENT_TICK => {
-            let position = {
+            let (playing, settled) = {
                 let mut session = SESSION.lock().unwrap_or_else(|p| p.into_inner());
                 match session.as_mut() {
                     Some(session) => {
@@ -717,13 +758,31 @@ fn handle_event(ui: &MainWindow, kind: i32, a: u64, b: u64, message: String) {
                         if b > 0 {
                             session.duration = b;
                         }
-                        session.playing
+                        // A tick that arrives mid-seek still describes the old
+                        // position: skip the bar until the player is near the
+                        // target, or the seek has clearly been handled.
+                        let settled = match session.seek {
+                            Some((target, at)) => {
+                                let near = a.abs_diff(target) < 1_500;
+                                let old = at.elapsed() > std::time::Duration::from_millis(1_200);
+                                if near || old {
+                                    session.seek = None;
+                                    true
+                                } else {
+                                    false
+                                }
+                            }
+                            None => true,
+                        };
+                        (session.playing, settled)
                     }
                     None => return,
                 }
             };
-            set_progress(ui, a, b);
-            if position {
+            if settled {
+                set_progress(ui, a, b);
+            }
+            if playing {
                 save_progress(false);
             }
         }
@@ -862,7 +921,7 @@ fn toggle_play(_ui: &Weak<MainWindow>) {
     }
 }
 
-fn seek_fraction(_ui: &Weak<MainWindow>, fraction: f32) {
+fn seek_fraction(ui: &Weak<MainWindow>, fraction: f32) {
     let duration = SESSION
         .lock()
         .unwrap_or_else(|p| p.into_inner())
@@ -874,10 +933,10 @@ fn seek_fraction(_ui: &Weak<MainWindow>, fraction: f32) {
     }
     let target = (fraction.clamp(0.0, 1.0) as f64 * duration as f64) as u64;
     log::info!("seek to {target} ms ({:.0}%)", fraction * 100.0);
-    bridge::seek_to(target);
+    commit_seek(ui, target, duration);
 }
 
-fn skip(_ui: &Weak<MainWindow>, delta: i32) {
+fn skip(ui: &Weak<MainWindow>, delta: i32) {
     let (position, duration) = {
         let session = SESSION.lock().unwrap_or_else(|p| p.into_inner());
         match session.as_ref() {
@@ -891,6 +950,23 @@ fn skip(_ui: &Weak<MainWindow>, delta: i32) {
         position.saturating_add(delta as u64)
     };
     let target = if duration > 0 { target.min(duration) } else { target };
+    commit_seek(ui, target, duration);
+}
+
+/// Moves the bar to the target at once and asks the player to follow, so the
+/// two agree from the first frame of the seek.
+fn commit_seek(ui: &Weak<MainWindow>, target: u64, duration: u64) {
+    {
+        let mut session = SESSION.lock().unwrap_or_else(|p| p.into_inner());
+        if let Some(session) = session.as_mut() {
+            session.position = target;
+            session.saved_position = target;
+            session.seek = Some((target, std::time::Instant::now()));
+        }
+    }
+    if let Some(window) = ui.upgrade() {
+        set_progress(&window, target, duration.max(1));
+    }
     bridge::seek_to(target);
 }
 
@@ -995,6 +1071,7 @@ fn retry(ui: &Weak<MainWindow>) {
     *SESSION.lock().unwrap_or_else(|p| p.into_inner()) = None;
     OPEN.store(false, Ordering::Relaxed);
     OPEN_EPOCH.fetch_add(1, Ordering::Relaxed);
+    bridge::set_landscape(false);
     let _ = ui.upgrade_in_event_loop(|ui| ui.set_player_open(false));
 }
 
@@ -1054,11 +1131,17 @@ fn toggle_lock(ui: &Weak<MainWindow>) {
 fn close(ui: &Weak<MainWindow>) {
     // Persist before tearing the player down: this is the "exit" save.
     save_progress(true);
+    let target = SESSION
+        .lock()
+        .unwrap_or_else(|p| p.into_inner())
+        .as_ref()
+        .map(|session| session.target.clone());
     OPEN.store(false, Ordering::Relaxed);
     OPEN_EPOCH.fetch_add(1, Ordering::Relaxed);
     *SESSION.lock().unwrap_or_else(|p| p.into_inner()) = None;
     CONTROLS_EPOCH.fetch_add(1, Ordering::Relaxed);
     bridge::release();
+    bridge::set_landscape(false);
     let _ = ui.upgrade_in_event_loop(|ui| {
         ui.set_player_open(false);
         ui.set_player_playing(false);
@@ -1068,6 +1151,16 @@ fn close(ui: &Weak<MainWindow>) {
         ui.set_player_caption(SharedString::new());
     });
     refresh_rows();
+    crate::home::refresh_marks(ui);
+    crate::discover::refresh_marks(ui);
+
+    // Resuming from Continue Watching lands back on the title's detail page, so
+    // Back leads into the app instead of all the way out of the player.
+    if let Some(target) = target {
+        if target.from_continue {
+            crate::detail::open(ui, target.id, target.kind);
+        }
+    }
 }
 
 // --------------------------------------------------------------- JNI ------

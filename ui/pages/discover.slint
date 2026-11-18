@@ -148,10 +148,13 @@ export component DiscoverPage inherits Rectangle {
     property <float> sheet-target: 0;
     property <bool> sheet-moving: false;
 
-    // The pill sits 20px above the bottom edge, so every panel has to stop
-    // short of it: 62px pill + 20px gap.
+    // The pill sits 20px above the bottom edge, so the sheet's *contents* have
+    // to stop short of it: 62px pill + 20px gap.
     property <length> nav-clearance: 82px + Theme.safe-bottom;
-    property <length> sheet-height: root.height - Theme.safe-top - 44px - root.nav-clearance;
+    // The panel itself runs all the way to the bottom of the screen; only its
+    // last row is held above the pill.
+    property <length> sheet-top: Theme.safe-top + 44px;
+    property <length> sheet-height: root.height - root.sheet-top;
 
     property <bool> kind-expanded: false;
     property <bool> genre-expanded: false;
@@ -186,8 +189,10 @@ export component DiscoverPage inherits Rectangle {
         interval: 16ms;
         running: root.sheet-moving;
         triggered => {
-            // Semi-implicit spring: stiffness 120, damping ratio ~0.64.
-            root.sheet-velocity += (120 * (root.sheet-target - root.sheet) - 14 * root.sheet-velocity) * 0.016;
+            // Semi-implicit spring, 1.5x the old speed: stiffness 120 -> 270
+            // and damping 14 -> 21 keeps the same ~0.64 damping ratio, so it is
+            // quicker to arrive without losing the settle.
+            root.sheet-velocity += (270 * (root.sheet-target - root.sheet) - 21 * root.sheet-velocity) * 0.016;
             root.sheet += root.sheet-velocity * 0.016;
             if Math.abs(root.sheet-target - root.sheet) < 0.002 && Math.abs(root.sheet-velocity) < 0.02 {
                 root.sheet = root.sheet-target;
@@ -290,7 +295,7 @@ export component DiscoverPage inherits Rectangle {
             // Ask for the next page before the end is actually reached.
             changed content-y => {
                 if (root.has-more && !root.loading
-                    && flick.content-y + flick.height > flick.content-height - 800px) {
+                    && flick.content-y + flick.height > flick.content-height - 900px) {
                     root.more();
                 }
             }
@@ -374,6 +379,20 @@ export component DiscoverPage inherits Rectangle {
         }
     }
 
+    // The endless grid also fills itself: when a page is shorter than the
+    // screen the scroll callback above never fires, and a finger that stops
+    // moving produces no more of them either. This timer asks for the next page
+    // whenever the end comes within reach, so Discover keeps loading on its own.
+    Timer {
+        interval: 400ms;
+        running: root.has-more && !root.loading && root.error == "";
+        triggered => {
+            if (flick.content-y + flick.height > flick.content-height - 1200px) {
+                root.more();
+            }
+        }
+    }
+
     // Dims the grid while the sheet is up, so the sheet reads as the top layer.
     if root.sheet > 0.002 : Rectangle {
         x: 0;
@@ -381,18 +400,18 @@ export component DiscoverPage inherits Rectangle {
         width: 100%;
         height: 100%;
         background: #000000;
-        opacity: min(0.45, 0.45 * root.sheet);
+        opacity: min(0.5, 0.5 * root.sheet);
     }
 
-    // Filter sheet: a dark rounded panel that stops above the navigation pill,
-    // with its buttons as the last thing on it.
+    // Filter sheet: a transparent-black panel from mid-screen to the very
+    // bottom edge. Its contents are padded off the bottom by the navigation
+    // pill's clearance, so nothing sits under the pill.
     Rectangle {
-        y: Theme.safe-top + 44px + (1 - root.sheet) * (root.sheet-height + 60px);
+        y: root.sheet-top + (1 - root.sheet) * (root.sheet-height + 60px);
         width: 100%;
         height: root.sheet-height;
         border-radius: Theme.radius-sheet;
-        // Glass, on the near-black grey the rest of the app uses.
-        background: #1A1A21F7;
+        background: #000000E6;
         border-width: 1px;
         border-color: #FFFFFF1F;
         visible: root.sheet > 0.002;
@@ -402,6 +421,7 @@ export component DiscoverPage inherits Rectangle {
             padding-top: Theme.space-4;
             padding-left: Theme.space-4;
             padding-right: Theme.space-4;
+            padding-bottom: root.nav-clearance + Theme.space-3;
 
             HorizontalLayout {
                 height: 30px;
@@ -492,7 +512,6 @@ export component DiscoverPage inherits Rectangle {
 
             HorizontalLayout {
                 spacing: Theme.space-3;
-                padding-bottom: Theme.space-4;
                 height: 52px;
 
                 reset := Rectangle {

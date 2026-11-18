@@ -17,6 +17,8 @@ use crate::tmdb::{self, ListRequest};
 use crate::{MainWindow, Poster};
 
 const COLUMNS: usize = 2;
+/// Cards per page: ten rows of two. Also the size the ranker trims to.
+const PAGE_ITEMS: usize = 20;
 
 pub const KINDS: &[&str] = &["All", "Movies", "Shows"];
 
@@ -431,10 +433,10 @@ async fn fetch(
             params: vec![("query".to_string(), request.query.trim().to_string())],
         };
         let (titles, total_pages) = client.page(&list, request.page).await?;
-        // Search is the one path TMDb cannot keyword-filter, so the mature
-        // filter checks each result's keywords instead.
+        // Search has no server-side filter of any kind, so the parents-guide
+        // lookup and the ranking both run here.
         let titles = if request.mature {
-            tmdb::without_sexual(client.clone(), titles).await
+            crate::mature::filter(client.clone(), titles).await
         } else {
             titles
         };
@@ -444,7 +446,7 @@ async fn fetch(
             .filter(|title| matches_year(filters.year, title.year))
             .filter(|title| title.rating >= filters.min_rating())
             .collect();
-        return Ok((filtered, total_pages));
+        return Ok((crate::recommend::rank(filtered, PAGE_ITEMS), total_pages));
     }
 
     let mut kinds: Vec<MediaKind> = Vec::new();
@@ -473,14 +475,36 @@ async fn fetch(
             continue;
         }
         let params = discover_params(kind, filters, genre_id);
-        let list = crate::home::discover_request(kind, params, request.mature);
-        match client.page(&list, request.page).await {
-            Ok((titles, total)) => {
-                pages.push(total);
-                results.push(titles);
-            }
-            Err(error) => log::warn!("discover {kind:?} failed: {error}"),
+        let list = crate::home::discover_request(kind, params);
+
+        // Two TMDb pages feed one page on screen, so the ranker has twice the
+        // candidates to choose from and the grid still advances a page at a
+        // time.
+        let first = request.page.saturating_mul(2).saturating_sub(1).max(1);
+        let mut tasks = tokio::task::JoinSet::new();
+        for page in [first, first + 1] {
+            let client = client.clone();
+            let list = list.clone();
+            tasks.spawn(async move { client.page(&list, page).await });
         }
+
+        let mut merged: Vec<Title> = Vec::new();
+        let mut total = 0u32;
+        while let Some(joined) = tasks.join_next().await {
+            match joined {
+                Ok(Ok((titles, count))) => {
+                    total = total.max(count);
+                    merged.extend(titles);
+                }
+                Ok(Err(error)) => log::warn!("discover {kind:?} failed: {error}"),
+                Err(error) => log::warn!("discover {kind:?} task failed: {error}"),
+            }
+        }
+        if merged.is_empty() {
+            continue;
+        }
+        pages.push(total);
+        results.push(merged);
     }
 
     if results.is_empty() {
@@ -498,8 +522,45 @@ async fn fetch(
         }
     }
 
-    let total_pages = pages.into_iter().min().unwrap_or(1);
-    Ok((merged, total_pages))
+    let merged = if request.mature {
+        crate::mature::filter(client.clone(), merged).await
+    } else {
+        merged
+    };
+
+    // Two TMDb pages were consumed for every one shown.
+    let total_pages = pages.into_iter().min().unwrap_or(1).div_ceil(2).max(1);
+    Ok((crate::recommend::rank(merged, PAGE_ITEMS), total_pages))
+}
+
+/// Re-reads the watched store onto the cards on screen, so a finished title
+/// grows its eye without the grid reloading.
+pub fn refresh_marks(ui: &Weak<MainWindow>) {
+    let ui = ui.clone();
+    let _ = ui.upgrade_in_event_loop(|ui| {
+        let store = crate::storage::watched::store();
+        let rows = ui.get_discover_rows();
+        for index in 0..rows.row_count() {
+            let Some(cells) = rows.row_data(index) else {
+                continue;
+            };
+            let Some(model) = cells.as_any().downcast_ref::<VecModel<Poster>>() else {
+                continue;
+            };
+            for column in 0..model.row_count() {
+                if let Some(mut poster) = model.row_data(column) {
+                    let watched = store.has_title(
+                        poster.id.max(0) as u64,
+                        MediaKind::from_code(poster.kind),
+                    );
+                    if poster.watched != watched {
+                        poster.watched = watched;
+                        model.set_row_data(column, poster);
+                    }
+                }
+            }
+        }
+    });
 }
 
 fn discover_params(

@@ -4,14 +4,14 @@
 //! first, then the on-disk copy (so a cold start paints instantly), then the
 //! network. Certifications and details arrive in Phase 3.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
 use std::path::PathBuf;
-use std::sync::{Arc, Mutex};
+use std::sync::Mutex;
 use std::time::{Duration, Instant};
 
 use serde::Deserialize;
 
-use super::cache::{DiskCache, DETAIL_TTL, KEYWORD_TTL, LIST_TTL};
+use super::cache::{DiskCache, DETAIL_TTL, EXTERNAL_TTL, LIST_TTL};
 use crate::models::{MediaKind, Title};
 
 pub const API_BASE: &str = "https://api.themoviedb.org/3";
@@ -110,6 +110,10 @@ struct RawItem {
     #[serde(default)]
     vote_average: f32,
     #[serde(default)]
+    popularity: f32,
+    #[serde(default)]
+    genre_ids: Vec<u32>,
+    #[serde(default)]
     release_date: Option<String>,
     #[serde(default)]
     first_air_date: Option<String>,
@@ -146,6 +150,8 @@ impl RawItem {
             poster_path: self.poster_path,
             backdrop_path: self.backdrop_path,
             rating: self.vote_average,
+            popularity: self.popularity,
+            genre_ids: self.genre_ids,
             certification: None,
         }
     }
@@ -345,16 +351,21 @@ impl Client {
         parse_detail(&body, kind, id)
     }
 
-    /// Lowercased keyword names TMDb has tagged a title with. Cached on disk
-    /// for a month: the tags hardly ever change, and the mature filter reads
-    /// them for every search result.
-    pub async fn keywords(&self, id: u64, kind: MediaKind) -> Result<Vec<String>, Error> {
-        let cache_key = DiskCache::key(&format!("keywords:{}:{id}", kind.label()));
-        let path = format!("{}/{id}/keywords", kind.label());
+    /// The title's IMDb id, which the parental guide is keyed by. Cached for a
+    /// month; a title without one (a TMDb-only entry) answers None.
+    pub async fn imdb_id(&self, id: u64, kind: MediaKind) -> Option<String> {
+        let cache_key = DiskCache::key(&format!("external:{}:{id}", kind.label()));
+        let path = format!("{}/{id}/external_ids", kind.label());
         let body = self
-            .fetch_body(&path, &[], &cache_key, KEYWORD_TTL)
-            .await?;
-        Ok(parse_keywords(&body))
+            .fetch_body(&path, &[], &cache_key, EXTERNAL_TTL)
+            .await
+            .ok()?;
+        let value: serde_json::Value = serde_json::from_str(&body).ok()?;
+        value
+            .get("imdb_id")
+            .and_then(|id| id.as_str())
+            .filter(|id| id.starts_with("tt"))
+            .map(|id| id.to_string())
     }
 
     pub async fn season(&self, tv_id: u64, season: u16) -> Result<Vec<Episode>, Error> {
@@ -406,6 +417,10 @@ impl Detail {
             poster_path: self.poster_path.clone(),
             backdrop_path: self.backdrop_path.clone(),
             rating: self.rating,
+            // A detail response has no popularity or genre ids; nothing that
+            // ranks Discover is built from one.
+            popularity: 0.0,
+            genre_ids: Vec::new(),
             certification: self.certification.clone(),
         }
     }
@@ -593,61 +608,6 @@ fn parse_detail(body: &str, kind: MediaKind, id: u64) -> Result<Detail, Error> {
             })
             .collect(),
     })
-}
-
-#[derive(Debug, Deserialize, Default)]
-struct RawKeywords {
-    // Movies answer with `keywords`, TV with `results`.
-    #[serde(default)]
-    keywords: Vec<RawKeyword>,
-    #[serde(default)]
-    results: Vec<RawKeyword>,
-}
-
-#[derive(Debug, Deserialize)]
-struct RawKeyword {
-    #[serde(default)]
-    name: String,
-}
-
-fn parse_keywords(body: &str) -> Vec<String> {
-    let raw: RawKeywords = serde_json::from_str(body).unwrap_or_default();
-    raw.keywords
-        .into_iter()
-        .chain(raw.results)
-        .map(|keyword| keyword.name.to_lowercase())
-        .collect()
-}
-
-/// Drops every title TMDb tags with sexual keywords. Search has no server-side
-/// keyword filter, so this costs one small keywords request per result; the
-/// answers come from the disk cache after the first lookup, and a failed
-/// lookup never hides a title.
-pub async fn without_sexual(client: Arc<Client>, titles: Vec<Title>) -> Vec<Title> {
-    let mut lookups = tokio::task::JoinSet::new();
-    for title in &titles {
-        let client = client.clone();
-        let (id, kind) = (title.id, title.kind);
-        lookups.spawn(async move {
-            let sexual = client
-                .keywords(id, kind)
-                .await
-                .map(|names| crate::mature::describes_sex(&names))
-                .unwrap_or(false);
-            (id, sexual)
-        });
-    }
-
-    let mut flagged: HashSet<u64> = HashSet::new();
-    while let Some(joined) = lookups.join_next().await {
-        if let Ok((id, true)) = joined {
-            flagged.insert(id);
-        }
-    }
-    titles
-        .into_iter()
-        .filter(|title| !flagged.contains(&title.id))
-        .collect()
 }
 
 #[derive(Debug, Deserialize)]

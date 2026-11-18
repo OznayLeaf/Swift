@@ -315,6 +315,7 @@ fn load_season(ui: &MainWindow, season: u16) {
                         .collect();
                     STATE.with(|state| state.borrow_mut().episodes = entries);
 
+                    let watched = crate::storage::watched::store();
                     let rows: Vec<EpisodeRow> = episodes
                         .iter()
                         .map(|episode| EpisodeRow {
@@ -322,6 +323,13 @@ fn load_season(ui: &MainWindow, season: u16) {
                             title: episode.name.as_str().into(),
                             meta: episode_meta(episode).into(),
                             still: Image::default(),
+                            blur: Image::default(),
+                            watched: watched.contains(
+                                tv_id,
+                                MediaKind::Tv,
+                                Some(season),
+                                Some(episode.number),
+                            ),
                         })
                         .collect();
                     ui.set_detail_episodes(ModelRc::new(VecModel::from(rows)));
@@ -337,6 +345,10 @@ fn load_season(ui: &MainWindow, season: u16) {
                         };
                         let _ = weak.upgrade_in_event_loop(move |ui| {
                             let image = decoded.to_slint_image();
+                            // A tiny blur of the same still is what the row
+                            // paints behind its frosted surface: Slint has no
+                            // backdrop filter, so the blur is precomputed.
+                            let blur = decoded.blurred(48).to_slint_image();
                             let model = ui.get_detail_episodes();
                             // Only patch the row if it still exists (season may
                             // have changed while the image was in flight).
@@ -345,6 +357,7 @@ fn load_season(ui: &MainWindow, season: u16) {
                             {
                                 if let Some(mut row) = model.row_data(index) {
                                     row.still = image;
+                                    row.blur = blur;
                                     model.set_row_data(index, row);
                                 }
                             }

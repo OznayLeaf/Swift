@@ -99,18 +99,68 @@ export component HomePage inherits Rectangle {
                 }
             }
 
-            if root.hero.length > 0 : Rectangle {
+            // The banner is a pager: swipe left or right to change slide. A
+            // SwipeGestureHandler reports the gesture and the strip animates to
+            // the chosen slide; while the finger is down the strip follows it,
+            // so the motion reads as a drag rather than a button press.
+            if root.hero.length > 0 : hero-box := Rectangle {
                 height: 384px;
                 background: transparent;
+                clip: true;
 
-                HeroCard {
-                    x: Theme.safe-left + Theme.space-4;
-                    width: parent.width - Theme.safe-left - Theme.safe-right - Theme.space-4 * 2;
-                    data: root.hero[min(root.hero-index, root.hero.length - 1)];
-                    index: root.hero-index;
-                    count: root.hero.length;
-                    watch => { root.hero-watch(); }
-                    open => { root.hero-open(); }
+                property <length> slide: root.width - Theme.safe-left - Theme.safe-right - Theme.space-4 * 2;
+                property <length> step: self.slide + Theme.space-3;
+                property <int> last: root.hero.length - 1;
+
+                swipe := SwipeGestureHandler {
+                    handle-swipe-left: true;
+                    handle-swipe-right: true;
+
+                    swiped => {
+                        if (self.current-position.x < self.pressed-position.x - 36px) {
+                            root.hero-index = min(root.hero-index + 1, hero-box.last);
+                        } else if (self.current-position.x > self.pressed-position.x + 36px) {
+                            root.hero-index = max(root.hero-index - 1, 0);
+                        }
+                    }
+
+                    strip := Rectangle {
+                        property <length> offset: -root.hero-index * hero-box.step;
+                        animate offset { duration: Theme.motion-hero; easing: ease-out; }
+                        property <length> swipe-offset: 0;
+
+                        x: Theme.safe-left + Theme.space-4 + self.offset + self.swipe-offset;
+                        width: hero-box.step * root.hero.length;
+                        height: hero-box.height;
+                        background: transparent;
+
+                        states [
+                            swiping when swipe.swiping : {
+                                // Follow the finger, but no further than one
+                                // slide: the ends have nowhere to go.
+                                swipe-offset: max(
+                                    -hero-box.step,
+                                    min(
+                                        hero-box.step,
+                                        swipe.current-position.x - swipe.pressed-position.x,
+                                    ),
+                                );
+                                out {
+                                    animate swipe-offset { duration: 240ms; easing: ease-out; }
+                                }
+                            }
+                        ]
+
+                        for item[i] in root.hero : HeroCard {
+                            x: i * hero-box.step;
+                            width: hero-box.slide;
+                            data: item;
+                            index: i;
+                            count: root.hero.length;
+                            watch => { root.hero-watch(); }
+                            open => { root.hero-open(); }
+                        }
+                    }
                 }
             }
 

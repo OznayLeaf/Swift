@@ -10,9 +10,9 @@ use std::time::{Duration, SystemTime};
 /// Lists change slowly enough for this; details get a longer TTL (§7).
 pub const LIST_TTL: Duration = Duration::from_secs(30 * 60);
 pub const DETAIL_TTL: Duration = Duration::from_secs(24 * 60 * 60);
-/// Keywords are community-maintained and barely change; the mature filter
-/// reads them, so they are kept far longer than a list.
-pub const KEYWORD_TTL: Duration = Duration::from_secs(30 * 24 * 60 * 60);
+/// A title's IMDb id never changes, and the mature filter needs it for every
+/// list item it checks, so the lookup is kept for a month.
+pub const EXTERNAL_TTL: Duration = Duration::from_secs(30 * 24 * 60 * 60);
 
 #[derive(Debug, Clone)]
 pub struct DiskCache {

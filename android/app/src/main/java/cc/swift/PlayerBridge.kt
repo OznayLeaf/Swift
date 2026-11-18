@@ -84,8 +84,12 @@ object PlayerBridge {
 
     // Reserved control bars on the Slint player page, in dp. Both sides agree on
     // these numbers: Slint lays the bars out, Kotlin keeps the video out of them.
-    private const val TOP_BAR_DP = 56f
-    private const val BOTTOM_BAR_DP = 132f
+    // Watching is widescreen, and portrait-sized bars would eat half of a
+    // landscape screen, so each orientation has its own pair.
+    private const val TOP_BAR_DP = 60f
+    private const val BOTTOM_BAR_DP = 162f
+    private const val TOP_BAR_LANDSCAPE_DP = 44f
+    private const val BOTTOM_BAR_LANDSCAPE_DP = 96f
     // Caption strip drawn by Slint just above the bottom bar (D34).
     private const val CAPTION_DP = 40f
 
@@ -151,6 +155,22 @@ object PlayerBridge {
             p.trackSelectionParameters = p.trackSelectionParameters.buildUpon()
                 .setPreferredAudioLanguage(language.ifEmpty { null })
                 .build()
+        }
+    }
+
+    /**
+     * Watching is widescreen: entering the player forces landscape and leaving
+     * it hands the orientation back to the system. The activity survives the
+     * rotation (configChanges), so the Slint page and the engine are untouched.
+     */
+    fun setPlayerLandscape(on: Boolean) {
+        handler.post {
+            val current = activity ?: return@post
+            current.requestedOrientation = if (on) {
+                ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE
+            } else {
+                ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED
+            }
         }
     }
 
@@ -287,7 +307,14 @@ object PlayerBridge {
         exo.addListener(object : Player.Listener {
             override fun onPlaybackStateChanged(state: Int) {
                 when (state) {
-                    Player.STATE_READY -> emit(EVENT_READY, exo.duration.coerceAtLeast(0), 0, "")
+                    // Duration and position together: after a seek the bar
+                    // must show the seek target, never the media length.
+                    Player.STATE_READY -> emit(
+                        EVENT_READY,
+                        exo.duration.coerceAtLeast(0),
+                        exo.currentPosition.coerceAtLeast(0),
+                        "",
+                    )
                     Player.STATE_BUFFERING -> emit(EVENT_BUFFERING, 1, 0, "")
                     Player.STATE_ENDED -> {
                         emit(EVENT_ENDED, exo.currentPosition, exo.duration, "")
@@ -467,11 +494,14 @@ object PlayerBridge {
         } else {
             null
         }
-        val topPx = if (controlsVisible) ((TOP_BAR_DP * density).toInt() + (insets?.top ?: 0)) else 0
+        val landscape = containerWidth > containerHeight
+        val topBar = if (landscape) TOP_BAR_LANDSCAPE_DP else TOP_BAR_DP
+        val bottomBar = if (landscape) BOTTOM_BAR_LANDSCAPE_DP else BOTTOM_BAR_DP
+        val topPx = if (controlsVisible) ((topBar * density).toInt() + (insets?.top ?: 0)) else 0
         val bottomPx =
             // The caption strip lives outside the picture either way, so the
             // surface never sits on top of it.
-            (((if (controlsVisible) BOTTOM_BAR_DP else 0f) + CAPTION_DP) * density).toInt() +
+            (((if (controlsVisible) bottomBar else 0f) + CAPTION_DP) * density).toInt() +
                 (if (controlsVisible) insets?.bottom ?: 0 else 0)
         val availableWidth = containerWidth
         val availableHeight = (containerHeight - topPx - bottomPx).coerceAtLeast(1)

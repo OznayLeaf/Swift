@@ -1,6 +1,6 @@
 import { Theme } from "theme.slint";
 import { DetailData, EpisodeRow, SeasonChip } from "data.slint";
-import { LineIcon, PillLabel, Star } from "components/icons.slint";
+import { EyeBadge, LineIcon, PillLabel, Star } from "components/icons.slint";
 
 // Title detail: full-bleed backdrop fading into the canvas, the title block
 // over it, Play and Save pills, then About / Episodes.
@@ -452,28 +452,45 @@ export component DetailPage inherits Rectangle {
                 if root.tab == 1 : VerticalLayout {
                     spacing: Theme.space-3;
 
+                    // Season chips. The chip is sized from its own label, so the
+                    // hitbox and the pill are the same rectangle; the label is
+                    // positioned from that width rather than laid out inside it.
                     if root.seasons.length > 0 : Flickable {
-                        height: 36px;
+                        height: 42px;
                         content-width: seasons-row.preferred-width;
                         content-height: self.height;
 
                         seasons-row := HorizontalLayout {
                             spacing: Theme.space-2;
+                            height: 42px;
 
                             for chip[index] in root.seasons : Rectangle {
-                                height: 34px;
-                                width: 78px;
+                                width: max(72px, chip-label.preferred-width + 32px);
+                                height: 38px;
                                 border-radius: Theme.radius-pill;
-                                background: chip.number == root.season ? #FFFFFF : Theme.surface;
+                                background: chip.number == root.season ? #FFFFFF : #1A1A21CC;
+                                border-width: 1px;
+                                border-color: chip.number == root.season ? #FFFFFF00 : #FFFFFF14;
+                                clip: true;
 
-                                Text {
+                                // Frosted like the episode rows: the title's own
+                                // blurred artwork under a dark wash.
+                                if chip.number != root.season : Image {
+                                    source: root.detail.blur;
+                                    width: 100%;
+                                    height: 100%;
+                                    image-fit: cover;
+                                    opacity: 0.5;
+                                }
+
+                                chip-label := Text {
+                                    x: (parent.width - self.preferred-width) / 2;
+                                    width: self.preferred-width;
+                                    height: 100%;
                                     text: chip.label;
                                     color: chip.number == root.season ? #000000 : Theme.text-primary;
                                     font-size: Theme.font-caption;
                                     font-weight: Theme.weight-semibold;
-                                    width: 100%;
-                                    height: 100%;
-                                    horizontal-alignment: center;
                                     vertical-alignment: center;
                                 }
 
@@ -486,10 +503,31 @@ export component DetailPage inherits Rectangle {
                         }
                     }
 
+                    // Episode rows: frosted glass, so they read as buttons on the
+                    // backdrop without competing with the artwork.
                     for episode[index] in root.episodes : Rectangle {
                         height: 82px;
-                        border-radius: 12px;
-                        background: Theme.surface;
+                        border-radius: 14px;
+                        background: #1A1A21B8;
+                        border-width: 1px;
+                        border-color: #FFFFFF14;
+                        clip: true;
+
+                        // Slint has no backdrop filter, so the frost is the
+                        // episode's own still, blurred in Rust, under a wash.
+                        Image {
+                            source: episode.blur;
+                            width: 100%;
+                            height: 100%;
+                            image-fit: cover;
+                            opacity: 0.55;
+                        }
+
+                        Rectangle {
+                            width: 100%;
+                            height: 100%;
+                            background: #0A0A0C99;
+                        }
 
                         HorizontalLayout {
                             padding-left: Theme.space-2;
@@ -509,6 +547,12 @@ export component DetailPage inherits Rectangle {
                                     width: 100%;
                                     height: 100%;
                                     image-fit: cover;
+                                }
+
+                                if episode.watched : EyeBadge {
+                                    size: 24px;
+                                    x: parent.width - self.width - 6px;
+                                    y: 6px;
                                 }
                             }
 

@@ -7,7 +7,7 @@
 
 use serde::Deserialize;
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum MediaKind {
     Movie,
@@ -54,6 +54,10 @@ pub struct Title {
     pub poster_path: Option<String>,
     pub backdrop_path: Option<String>,
     pub rating: f32,
+    /// TMDb genre ids, used to rank Discover rather than to display anything.
+    pub genre_ids: Vec<u32>,
+    /// TMDb's popularity score; Discover ranks on it.
+    pub popularity: f32,
     pub certification: Option<String>,
 }
 

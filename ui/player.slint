@@ -119,6 +119,13 @@ export component PlayerPage inherits Rectangle {
 
     background: #0A0A0C;
 
+    // Widescreen is the normal way to watch, so the bars slim down there: a
+    // portrait-height bar would eat half of a 1080p landscape screen. Kotlin
+    // reserves the same two heights around the video (PlayerBridge.kt).
+    property <bool> compact: root.width > root.height;
+    property <length> top-bar: root.compact ? 44px : 60px;
+    property <length> bottom-bar: root.compact ? 96px : 162px;
+
     // Taps on the picture show or hide the controls. Input reaches the Slint
     // window even over the video surface, because the native window owns the
     // input queue. Later siblings win over this one.
@@ -130,14 +137,14 @@ export component PlayerPage inherits Rectangle {
     if root.controls : Rectangle {
         y: 0;
         width: 100%;
-        height: 60px + Theme.safe-top;
+        height: root.top-bar + Theme.safe-top;
         background: #0A0A0C;
 
         HorizontalLayout {
             y: Theme.safe-top;
             x: Theme.safe-left + Theme.space-4;
             width: root.width - Theme.safe-left - Theme.safe-right - Theme.space-4 * 2;
-            height: 60px;
+            height: root.top-bar;
             spacing: Theme.space-3;
 
             back := Rectangle {
@@ -187,18 +194,18 @@ export component PlayerPage inherits Rectangle {
     if root.controls : Rectangle {
         y: root.height - self.height;
         width: 100%;
-        height: 162px + Theme.safe-bottom;
+        height: root.bottom-bar + Theme.safe-bottom;
         background: #0A0A0C;
 
         // The transport cluster is centred on the window, so the play button
         // sits on the same axis as the artwork above it.
-        property <length> cluster: 172px;
+        property <length> cluster: root.compact ? 132px : 172px;
 
         Text {
             x: Theme.safe-left + Theme.space-4;
-            y: 14px;
+            y: root.compact ? 10px : 14px;
             width: 92px;
-            height: 56px;
+            height: root.compact ? 26px : 56px;
             text: root.time-label;
             color: Theme.text-secondary;
             font-size: Theme.font-micro;
@@ -208,33 +215,33 @@ export component PlayerPage inherits Rectangle {
 
         RoundButton {
             x: (root.width - parent.cluster) / 2;
-            y: 20px;
-            box: 44px;
-            glyph: 19px;
+            y: root.compact ? 37px : 20px;
+            box: root.compact ? 34px : 44px;
+            glyph: root.compact ? 16px : 19px;
             commands: "M12 4 a8 8 0 1 1 -8 8 M12 4 L8.5 1.5 M12 4 L8.5 6.5 M4 12 L6 12";
             clicked => { root.skip(-10000); }
         }
 
         PlayButton {
-            x: (root.width - 56px) / 2;
-            y: 14px;
-            box: 56px;
+            x: (root.width - self.box) / 2;
+            y: root.compact ? 32px : 14px;
+            box: root.compact ? 44px : 56px;
             playing: root.playing;
             clicked => { root.toggle-play(); }
         }
 
         RoundButton {
-            x: (root.width - parent.cluster) / 2 + parent.cluster - 44px;
-            y: 20px;
-            box: 44px;
-            glyph: 19px;
+            x: (root.width - parent.cluster) / 2 + parent.cluster - self.box;
+            y: root.compact ? 37px : 20px;
+            box: root.compact ? 34px : 44px;
+            glyph: root.compact ? 16px : 19px;
             commands: "M12 4 a8 8 0 1 0 8 8 M12 4 L8.5 1.5 M12 4 L8.5 6.5 M20 12 L18 12";
             clicked => { root.skip(10000); }
         }
 
         RoundButton {
             x: root.width - Theme.safe-right - Theme.space-4 - 36px;
-            y: 24px;
+            y: root.compact ? 34px : 24px;
             box: 36px;
             glyph: 16px;
             active: root.locked;
@@ -242,21 +249,26 @@ export component PlayerPage inherits Rectangle {
             clicked => { root.toggle-lock(); }
         }
 
-        // Seek bar
+        // Seek bar. In landscape it sits above the transport and clears the
+        // time label on its left.
         Rectangle {
-            x: Theme.safe-left + Theme.space-4;
-            y: 90px;
-            width: root.width - Theme.safe-left - Theme.safe-right - Theme.space-4 * 2;
+            x: root.compact ? Theme.safe-left + 108px : Theme.safe-left + Theme.space-4;
+            y: root.compact ? 24px : 90px;
+            width: root.width - self.x - Theme.safe-right - Theme.space-4;
             height: 4px;
             border-radius: 2px;
             background: #3A3A44;
 
+            // Glides between the four ticks a second and lands on a seek
+            // target in one motion instead of snapping there and back.
             Rectangle {
                 x: 0;
                 width: parent.width * root.progress;
                 height: 100%;
                 border-radius: 2px;
                 background: Theme.accent;
+
+                animate width { duration: Theme.motion-fast; easing: ease-out; }
             }
 
             // The thumb stays inside the track at both ends.
@@ -267,6 +279,8 @@ export component PlayerPage inherits Rectangle {
                 y: -5px;
                 border-radius: 7px;
                 background: #FFFFFF;
+
+                animate x { duration: Theme.motion-fast; easing: ease-out; }
             }
 
             TouchArea {
@@ -277,12 +291,13 @@ export component PlayerPage inherits Rectangle {
             }
         }
 
-        // Menus row
+        // Menus row. In landscape it moves to the bottom-left so the transport
+        // keeps the centre.
         HorizontalLayout {
-            y: 114px;
+            y: root.compact ? 46px : 114px;
             x: Theme.safe-left + Theme.space-4;
             width: root.width - Theme.safe-left - Theme.safe-right - Theme.space-4 * 2;
-            height: 38px;
+            height: root.compact ? 34px : 38px;
             spacing: Theme.space-2;
 
             menu-audio := Rectangle {
@@ -400,7 +415,7 @@ export component PlayerPage inherits Rectangle {
     // Options sheet for the three menus, above the bar (§10). The panel is
     // sized from the number of options, so nothing is clipped.
     if root.menu != 0 : Rectangle {
-        y: root.height - self.height - 162px - Theme.safe-bottom;
+        y: root.height - self.height - root.bottom-bar - Theme.safe-bottom;
         width: 100%;
         height: (root.menu == 1 ? root.subtitle-labels.length : root.menu == 3 ? root.audio-labels.length : root.quality-labels.length) * 46px + 66px;
         border-radius: 22px;
@@ -427,6 +442,7 @@ export component PlayerPage inherits Rectangle {
             if root.menu == 1 : VerticalLayout {
                 spacing: 2px;
                 for label[index] in root.subtitle-labels : Rectangle {
+                    width: 100%;
                     height: 44px;
                     border-radius: 12px;
                     background: root.subtitle == index ? #FFFFFF14 : transparent;
@@ -454,6 +470,7 @@ export component PlayerPage inherits Rectangle {
             if root.menu == 2 : VerticalLayout {
                 spacing: 2px;
                 for label[index] in root.quality-labels : Rectangle {
+                    width: 100%;
                     height: 44px;
                     border-radius: 12px;
                     background: root.quality == index ? #FFFFFF14 : transparent;
@@ -481,6 +498,7 @@ export component PlayerPage inherits Rectangle {
             if root.menu == 3 : VerticalLayout {
                 spacing: 2px;
                 for label[index] in root.audio-labels : Rectangle {
+                    width: 100%;
                     height: 44px;
                     border-radius: 12px;
                     background: root.audio == index ? #FFFFFF14 : transparent;
@@ -511,7 +529,7 @@ export component PlayerPage inherits Rectangle {
     // surface is a layer above this window, so nothing drawn over the video
     // rectangle would ever be seen.
     if root.caption != "" : Rectangle {
-        y: root.height - self.height - (root.controls ? 162px + Theme.safe-bottom : 0px);
+        y: root.height - self.height - (root.controls ? root.bottom-bar + Theme.safe-bottom : 0px);
         width: 100%;
         height: 40px;
         background: #0A0A0C;
