@@ -7,6 +7,7 @@
 //! only strings and titles live in it; Slint models are built inside the UI
 //! closures that need them.
 
+use std::collections::HashSet;
 use std::sync::{Mutex, OnceLock};
 
 use slint::{ComponentHandle, Model, ModelRc, SharedString, VecModel, Weak};
@@ -91,6 +92,9 @@ struct State {
     query: String,
     filters: Filters,
     generation: u64,
+    /// Every title the grid has shown for this query, so a page that repeats
+    /// one does not add a second card.
+    shown: HashSet<(u64, MediaKind)>,
     titles: Vec<Title>,
     page: u32,
     total_pages: u32,
@@ -105,6 +109,7 @@ fn state() -> &'static Mutex<State> {
             query: String::new(),
             filters: Filters::default(),
             generation: 0,
+            shown: HashSet::new(),
             titles: Vec::new(),
             page: 0,
             total_pages: 0,
@@ -322,6 +327,7 @@ fn reload(ui: Weak<MainWindow>) {
         state.page = 0;
         state.total_pages = 1;
         state.titles.clear();
+        state.shown.clear();
         state.loading = true;
         let request = Request {
             query,
@@ -373,13 +379,22 @@ async fn fetch_page(ui: Weak<MainWindow>, request: Request) {
     match result {
         Ok((titles, total_pages)) => {
             let first_page = request.page <= 1;
-            {
+            // A title can sit on two neighbouring pages (two regions, two TMDb
+            // pages, a reshuffled popularity order), so the grid itself keeps
+            // the list of what it already shows. One card per title, and the
+            // row/column index keeps matching `state.titles`.
+            let titles: Vec<Title> = {
                 let mut state = lock();
                 state.page = request.page;
                 state.total_pages = total_pages;
                 state.loading = false;
-                state.titles.extend(titles.clone());
-            }
+                let fresh: Vec<Title> = titles
+                    .into_iter()
+                    .filter(|title| state.shown.insert((title.id, title.kind)))
+                    .collect();
+                state.titles.extend(fresh.iter().cloned());
+                fresh
+            };
 
             let titles_for_ui = titles.clone();
             let weak = ui.clone();
@@ -478,99 +493,63 @@ async fn fetch(
         } else {
             titles
         };
+        // Kind and year are the search-only filters; the rating floor lives in
+        // the ranker, so the rule is stated in exactly one place.
         let filtered: Vec<Title> = titles
             .into_iter()
             .filter(|title| matches_kind(filters.kind, title.kind))
             .filter(|title| matches_year(filters.year, title.year))
-            .filter(|title| title.rating >= filters.min_rating())
             .collect();
         return Ok((crate::recommend::rank(filtered, PAGE_ITEMS), total_pages));
     }
 
-    // Nothing chosen at all: a popularity sort in the US and the UK, because
-    // the viewer's demographic is American/British and the old global trending
-    // list leaned heavily on other markets. One TMDb page per region and kind
-    // feeds one page on screen, as everywhere else here.
+    // Nothing chosen at all: what is popular in the US and the UK, because the
+    // viewer's market is American first, British second, and the old global
+    // trending list leaned on other markets (D70). The first page also draws on
+    // the all-time best rated lists in both markets, so it is genuinely "best
+    // rated" as well as popular.
     let default_view = filters.kind == 0
         && filters.genre == 0
         && filters.year == 0
         && filters.rating == 0
         && filters.sort == 0;
     if default_view {
-        let today = crate::tmdb::today();
         let mut tasks = tokio::task::JoinSet::new();
-        for region in ["US", "GB"] {
+        for (market, region) in crate::home::HOME_REGIONS.iter().enumerate() {
             for kind in [MediaKind::Movie, MediaKind::Tv] {
                 let client = client.clone();
-                let mut params = vec![
-                    ("sort_by".to_string(), "popularity.desc".to_string()),
-                    ("region".to_string(), region.to_string()),
-                ];
-                params.extend(crate::home::certificate_params(kind));
-                params.push((
-                    match kind {
-                        MediaKind::Movie => "primary_release_date.lte",
-                        MediaKind::Tv => "first_air_date.lte",
-                    }
-                    .to_string(),
-                    today.clone(),
-                ));
-                params.push((
-                    "vote_average.gte".to_string(),
-                    format!("{:.1}", crate::recommend::MIN_RATING),
-                ));
-                params.push(("vote_count.gte".to_string(), "150".to_string()));
-                let list = crate::home::discover_request(kind, params);
+                let list = crate::home::regional_popular(kind, region);
                 let page = request.page;
-                tasks.spawn(async move { client.page(&list, page).await });
+                tasks.spawn(async move { (market, client.page(&list, page).await) });
             }
-        }
-        // The first page also draws on the all-time top rated lists in both
-        // markets, so it is genuinely "best rated" as well as popular.
-        if request.page <= 1 {
-            for region in ["US", "GB"] {
+            if request.page <= 1 {
                 for kind in [MediaKind::Movie, MediaKind::Tv] {
                     let client = client.clone();
-                    let mut params = vec![("region".to_string(), region.to_string())];
-                    params.extend(crate::home::certificate_params(kind));
-                    params.push((
-                        match kind {
-                            MediaKind::Movie => "primary_release_date.lte",
-                            MediaKind::Tv => "first_air_date.lte",
-                        }
-                        .to_string(),
-                        today.clone(),
-                    ));
-                    params.push((
-                        "vote_average.gte".to_string(),
-                        format!("{:.1}", crate::recommend::MIN_RATING),
-                    ));
-                    params.push(("vote_count.gte".to_string(), "150".to_string()));
-                    let list = crate::home::discover_request(kind, params);
-                    tasks.spawn(async move { client.page(&list, 1).await });
+                    let list = crate::home::top_rated(kind, region);
+                    tasks.spawn(async move { (market, client.page(&list, 1).await) });
                 }
             }
         }
-        let mut merged: Vec<Title> = Vec::new();
+        let mut pools: [Vec<Title>; 2] = [Vec::new(), Vec::new()];
         let mut total = 0u32;
         while let Some(joined) = tasks.join_next().await {
             match joined {
-                Ok(Ok((titles, count))) => {
+                Ok((market, Ok((titles, count)))) => {
                     total = total.max(count);
-                    merged.extend(titles);
+                    pools[market].extend(titles);
                 }
-                Ok(Err(error)) => log::warn!("discover failed: {error}"),
+                Ok((_, Err(error))) => log::warn!("discover failed: {error}"),
                 Err(error) => log::warn!("discover task failed: {error}"),
             }
         }
-        if !merged.is_empty() {
-            let merged = if request.mature {
-                crate::mature::filter(client.clone(), merged).await
-            } else {
-                merged
-            };
+        if !(pools[0].is_empty() && pools[1].is_empty()) {
+            let [mut us, mut uk] = pools;
+            if request.mature {
+                us = crate::mature::filter(client.clone(), us).await;
+                uk = crate::mature::filter(client.clone(), uk).await;
+            }
             let pages = total.max(1);
-            return Ok((crate::recommend::rank(merged, PAGE_ITEMS), pages));
+            return Ok((crate::recommend::rank_home(us, uk, PAGE_ITEMS), pages));
         }
     }
 
@@ -637,13 +616,20 @@ async fn fetch(
     }
 
     // Interleave so "All" never shows twenty movies before the first show.
+    // Moving out of each list avoids copying every title an extra time.
+    let mut lists: Vec<std::vec::IntoIter<Title>> =
+        results.into_iter().map(|titles| titles.into_iter()).collect();
     let mut merged: Vec<Title> = Vec::new();
-    let longest = results.iter().map(|titles| titles.len()).max().unwrap_or(0);
-    for index in 0..longest {
-        for list in &results {
-            if let Some(title) = list.get(index) {
-                merged.push(title.clone());
+    loop {
+        let mut drained = false;
+        for list in lists.iter_mut() {
+            if let Some(title) = list.next() {
+                merged.push(title);
+                drained = true;
             }
+        }
+        if !drained {
+            break;
         }
     }
 
@@ -785,6 +771,7 @@ fn load_posters(ui: Weak<MainWindow>, titles: Vec<Title>) {
         let weak = ui.clone();
         let loader = loader.clone();
         let id = title.id as i32;
+        let kind = title.kind.code();
         crate::app::runtime().spawn(async move {
             let Ok(decoded) = loader.load(&url, tmdb::POSTER_TARGET_WIDTH).await else {
                 return;
@@ -799,7 +786,9 @@ fn load_posters(ui: Weak<MainWindow>, titles: Vec<Title>) {
                     };
                     for col in 0..model.row_count() {
                         if let Some(mut poster) = model.row_data(col) {
-                            if poster.id == id {
+                            // Ids are only unique per kind: a movie and a show
+                            // that share a number must not swap artwork.
+                            if poster.id == id && poster.kind == kind {
                                 poster.poster = image.clone();
                                 model.set_row_data(col, poster);
                             }

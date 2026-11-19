@@ -1,13 +1,11 @@
 //! TMDb list client (architecture.md §7).
 //!
-//! One job: turn a list request into `Vec<Title>`, using the in-memory cache
-//! first, then the on-disk copy (so a cold start paints instantly), then the
-//! network. Certifications and details arrive in Phase 3.
+//! One job: turn a list request into `Vec<Title>`, answering from the on-disk
+//! copy when it is still fresh (so a cold start paints instantly) and from the
+//! network otherwise.
 
-use std::collections::HashMap;
 use std::path::PathBuf;
-use std::sync::Mutex;
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use serde::Deserialize;
 
@@ -37,6 +35,9 @@ pub struct ListRequest {
 }
 
 impl ListRequest {
+    /// Convenience constructor for the tests, which check the cache key rather
+    /// than talk to TMDb.
+    #[cfg(test)]
     pub fn new(kind: MediaKind, path: &str, params: &[(&str, &str)]) -> Self {
         Self {
             kind,
@@ -179,10 +180,6 @@ fn tls_config() -> Result<rustls::ClientConfig, Error> {
     Ok(config)
 }
 
-fn parse_list(body: &str, kind: MediaKind) -> Result<Vec<Title>, Error> {
-    Ok(parse_paged(body, kind)?.0)
-}
-
 /// Titles plus the number of pages the query has, for the endless grid.
 fn parse_paged(body: &str, kind: MediaKind) -> Result<(Vec<Title>, u32), Error> {
     let raw: RawList = serde_json::from_str(body)?;
@@ -200,7 +197,6 @@ pub struct Client {
     http: reqwest::Client,
     token: String,
     cache: DiskCache,
-    mem: Mutex<HashMap<String, (Instant, Vec<Title>)>>,
 }
 
 impl Client {
@@ -215,59 +211,11 @@ impl Client {
             http,
             token,
             cache: DiskCache::new(cache_dir),
-            mem: Mutex::new(HashMap::new()),
         })
     }
 
     pub fn http(&self) -> &reqwest::Client {
         &self.http
-    }
-
-    /// Fresh in-memory copy, if a request for this list ran recently.
-    pub fn cached_fresh(&self, request: &ListRequest) -> Option<Vec<Title>> {
-        let key = request.cache_key();
-        let mem = self.mem.lock().ok()?;
-        mem.get(&key)
-            .filter(|(at, _)| at.elapsed() < LIST_TTL)
-            .map(|(_, titles)| titles.clone())
-    }
-
-    /// Any copy we have: memory, then disk (ignoring its age).
-    pub fn cached_any(&self, request: &ListRequest) -> Option<Vec<Title>> {
-        if let Some(titles) = self.cached_fresh(request) {
-            return Some(titles);
-        }
-        let key = request.cache_key();
-        if let Ok(mem) = self.mem.lock() {
-            if let Some((_, titles)) = mem.get(&key) {
-                return Some(titles.clone());
-            }
-        }
-        let body = self.cache.read_any(&key)?;
-        parse_list(&body, request.kind).ok()
-    }
-
-    /// Network fetch with two retries on 429/5xx and a 30 min disk TTL.
-    pub async fn fetch(&self, request: &ListRequest) -> Result<Vec<Title>, Error> {
-        let key = request.cache_key();
-
-        if let Some(body) = self.cache.read_fresh(&key, LIST_TTL) {
-            if let Ok(titles) = parse_list(&body, request.kind) {
-                self.remember(&key, &titles);
-                return Ok(titles);
-            }
-        }
-
-        let mut params: Vec<(&str, &str)> = vec![("include_adult", "false")];
-        for (name, value) in &request.params {
-            params.push((name.as_str(), value.as_str()));
-        }
-        let body = self
-            .fetch_body(&request.path, &params, &key, LIST_TTL)
-            .await?;
-        let titles = parse_list(&body, request.kind)?;
-        self.remember(&key, &titles);
-        Ok(titles)
     }
 
     /// One page of a list or search, plus how many pages exist. The page number
@@ -290,6 +238,11 @@ impl Client {
 
     /// GET with caching and retry; returns the raw body so both list and detail
     /// shapes share one code path.
+    ///
+    /// A request that cannot reach TMDb falls back to the last body we stored,
+    /// however old, so a cold start without a connection still paints the
+    /// catalog instead of an error (§12). The freshness check above is what
+    /// normally prevents that fallback from serving stale data.
     async fn fetch_body(
         &self,
         path: &str,
@@ -300,7 +253,26 @@ impl Client {
         if let Some(body) = self.cache.read_fresh(cache_key, ttl) {
             return Ok(body);
         }
+        let fresh = self.fetch_network(path, params, cache_key).await;
+        match fresh {
+            Ok(body) => Ok(body),
+            Err(error) => match self.cache.read_any(cache_key) {
+                Some(body) => {
+                    log::warn!("TMDb {path} unavailable ({error}); serving the cached copy");
+                    Ok(body)
+                }
+                None => Err(error),
+            },
+        }
+    }
 
+    /// The actual round trips, with two retries on 429/5xx.
+    async fn fetch_network(
+        &self,
+        path: &str,
+        params: &[(&str, &str)],
+        cache_key: &str,
+    ) -> Result<String, Error> {
         let mut attempt = 0u32;
         loop {
             attempt += 1;
@@ -329,6 +301,9 @@ impl Client {
                     let status = response.status().as_u16();
                     let retryable = status == 429 || status >= 500;
                     if !retryable || attempt >= 3 {
+                        // The parameters are what a 400 is complaining about, so
+                        // they belong in the log next to the status.
+                        log::warn!("TMDb {path} returned {status} for {params:?}");
                         return Err(Error::Status(status));
                     }
                     log::warn!("TMDb {path} returned {status}; retrying");
@@ -389,11 +364,6 @@ impl Client {
         parse_season(&body)
     }
 
-    fn remember(&self, key: &str, titles: &[Title]) {
-        if let Ok(mut mem) = self.mem.lock() {
-            mem.insert(key.to_string(), (Instant::now(), titles.to_vec()));
-        }
-    }
 }
 
 // ---------------------------------------------------------------- details ---
@@ -676,7 +646,7 @@ mod tests {
             {"id":1,"title":"Fight Club","overview":"x","poster_path":"/a.jpg","backdrop_path":"/b.jpg","vote_average":8.4,"release_date":"1999-10-15"},
             {"id":2,"name":"Severance","overview":"y","poster_path":"/c.jpg","first_air_date":"2022-02-18","vote_average":8.3}
         ]}"#;
-        let titles = parse_list(body, MediaKind::Movie).expect("parse");
+        let titles = parse_paged(body, MediaKind::Movie).expect("parse").0;
         assert_eq!(titles.len(), 2);
         assert_eq!(titles[0].name, "Fight Club");
         assert_eq!(titles[0].year, Some(1999));
@@ -691,7 +661,7 @@ mod tests {
             {"id":3,"title":"No Art","release_date":"2020-01-01"},
             {"id":4,"title":"No Date","poster_path":"/p.jpg","release_date":""}
         ]}"#;
-        let titles = parse_list(body, MediaKind::Movie).expect("parse");
+        let titles = parse_paged(body, MediaKind::Movie).expect("parse").0;
         assert_eq!(titles.len(), 1);
         assert_eq!(titles[0].name, "No Date");
         assert_eq!(titles[0].year, None);
@@ -703,5 +673,14 @@ mod tests {
         let a = ListRequest::new(MediaKind::Movie, "discover/movie", &[("a", "1"), ("b", "2")]);
         let b = ListRequest::new(MediaKind::Movie, "discover/movie", &[("b", "2"), ("a", "1")]);
         assert_eq!(a.cache_key(), b.cache_key());
+    }
+
+    #[test]
+    fn the_page_number_is_part_of_the_cache_key() {
+        // Scrolling back to a page must hit its own entry, not page one's.
+        let request = ListRequest::new(MediaKind::Tv, "tv/popular", &[]);
+        let mut second = request.clone();
+        second.params.push(("page".to_string(), "2".to_string()));
+        assert_ne!(request.cache_key(), second.cache_key());
     }
 }

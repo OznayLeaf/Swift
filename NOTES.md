@@ -529,6 +529,32 @@ because every page changed shape.
   frames are exact multiples of their 62px rows, its list is clipped in its own frame and Close sits
   outside the layout and is declared last so rows can never take its taps. The dim backdrop only
   covers the strip above the sheet, so the nav pill stays reachable while it closes.
+- **D71 — the review pass: one ranker, one set of requests, no repeated cards.** Behaviour was
+  kept exactly as D69/D70 left it (7.0 floor, no anime, no unreleased, US-first popularity); this
+  pass removes the ways the surrounding code could contradict it.
+  `recommend::rank` is now a thin wrapper over `rank_scored`, and `rank_home(us, uk, limit)` ranks the
+  two market pools together with `HOME_MARKET_BONUS = 0.02` on the US pool — worth less than half a
+  rating point, so it settles near-ties for the home market and a clearly better UK title still wins.
+  US is seeded first, so a title in both markets resolves to the US copy; `shelf_titles` is gone
+  because `rank_home` applies the same three rules. The hero, both Home shelves and Discover's
+  default view now build their URLs from `home::{regional_popular, top_rated, HOME_REGIONS}`, and the
+  shelves use `client.page(&list, 1)` exactly as Discover does, so whichever page loads second is
+  answered from the disk cache instead of a second round trip.
+  Two real bugs came out of the pass. `top_rated` first appended `vote_count.gte` on top of the
+  shared floor and TMDb rejects the repeated parameter with HTTP 400 — every "all-time top rated"
+  request failed silently (`discover failed: TMDb returned HTTP 400`), which is also why the client
+  now logs the path and parameters of a rejected request. Second, the default view had picked up the
+  hero's PG-13 / TV-14 cap, which drops every uncertified title and all TV-MA shows and contradicted
+  the parents-guide mature filter; the cap belongs to the banner alone and is now only there.
+  The rest is reliability and cleanup: the grid keeps a `(id, kind)` set of what it has shown, so two
+  regions or a reshuffled TMDb page can no longer put the same card on screen twice (and `row * 2 +
+  col` keeps matching `state.titles`); poster patching matches `(id, kind)` in both pages, because a
+  movie and a show can share a TMDb id and used to swap artwork; a request that cannot reach TMDb now
+  falls back to the last stored body instead of an error page, which is what the cache module always
+  claimed; concurrent writers get their own temporary file, so the two identical requests no longer
+  race on one path (`could not commit cache file …`); the hero's four market lists run concurrently
+  rather than one after another; and `Client::{fetch, cached_fresh, cached_any}` and the write-only
+  in-memory cache they read from are gone — nothing ever read that map, it only grew.
 - **D70 — recommendations follow the US/UK market.** Trending was global, which leaned on
   other markets; the default Discover view, the two Home shelves and the hero now sort by
   popularity with `region=US` and `region=GB`, so what shows up is what people in those
@@ -632,6 +658,10 @@ because every page changed shape.
 | Grid packing | Scrolling Discover across several page boundaries (`17`, `20`, `19`, `13` title pages) shows a full two-column grid with no repeating blank cell |
 | Quality floor | Discover page 1 (18 titles) and Home shelves all show ratings of 7.0 or higher; a `jujutsu` search returns zero anime titles |
 | Region | Home shelves show US/UK-popular titles (`Doctor Who`, `Project Hail Mary`); Discover default shows `Project Hail Mary`, `Phineas and Ferb` |
+| Region first | The hero leads with `Spider-Man: Brand New Day` (8.5) and the shelves with `Project Hail Mary` / `Rings of Power` / `Doctor Who`, all US-market titles, all ≥ 7 |
+| Full page | Discover page 1 comes back with 20 titles from an 80-title US+UK pool (`discover page 1: 20 titles, 279 pages`) after the mature filter keeps 37 of 80 |
+| No repeats | Scrolling Discover through pages 2–6 (`16`, `7`, `11`, `13`, `12` new titles after de-duplication) shows no card twice and no blank cell |
+| Rejected request | No `TMDb returned HTTP 400` in the log after the duplicate `vote_count.gte` was removed |
 
 ### Known gaps
 

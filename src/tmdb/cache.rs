@@ -62,13 +62,20 @@ impl DiskCache {
 
     pub fn write(&self, key: &str, body: &str) {
         let Some(path) = self.path(key) else { return };
-        // Atomic replace so a half-written file is never read back.
-        let temp = path.with_extension("json.tmp");
+        // Atomic replace so a half-written file is never read back. Two requests
+        // for the same list can finish together (Home and Discover ask for the
+        // same URLs), so each writer gets its own temporary file.
+        let stamp = std::time::SystemTime::now()
+            .duration_since(SystemTime::UNIX_EPOCH)
+            .map(|elapsed| elapsed.subsec_nanos())
+            .unwrap_or(0);
+        let temp = path.with_extension(format!("json.{stamp}.tmp"));
         if let Err(error) = std::fs::write(&temp, body) {
             log::warn!("could not cache {}: {error}", path.display());
             return;
         }
         if let Err(error) = std::fs::rename(&temp, &path) {
+            let _ = std::fs::remove_file(&temp);
             log::warn!("could not commit cache file {}: {error}", path.display());
         }
     }

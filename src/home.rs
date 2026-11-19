@@ -51,6 +51,11 @@ impl RowData {
 
 /// Certification ceiling applied to the featured banners. TMDb filters it
 /// server-side, so paging stays consistent.
+/// Votes a title needs before its rating is worth averaging (D69).
+pub const MIN_VOTES: u32 = 150;
+/// The all-time best rated list needs more: a 9.4 from forty votes heads it.
+const TOP_RATED_VOTES: u32 = 300;
+
 pub fn certificate_params(kind: MediaKind) -> Vec<(String, String)> {
     let ceiling = match kind {
         MediaKind::Movie => "PG-13",
@@ -188,13 +193,14 @@ pub fn refresh_saved(ui: &Weak<MainWindow>) {
         let weak = ui.clone();
         let loader = loader.clone();
         let id = entry.id as i32;
+        let kind = entry.kind.code();
         crate::app::runtime().spawn(async move {
             let Ok(decoded) = loader.load(&url, tmdb::POSTER_TARGET_WIDTH).await else {
                 return;
             };
             let _ = weak.upgrade_in_event_loop(move |ui| {
                 let image = decoded.to_slint_image();
-                patch_poster(&ui, SAVED_HEADING, id, image);
+                patch_poster(&ui, SAVED_HEADING, id, kind, image);
             });
         });
     }
@@ -265,7 +271,9 @@ fn publish(ui: &MainWindow) {
     ui.set_home_loading(false);
 }
 
-fn patch_poster(ui: &MainWindow, heading: &str, id: i32, image: Image) {
+/// Fills in one card's artwork. TMDb ids are only unique per kind, so the
+/// movie and the show that share a number must not swap pictures.
+fn patch_poster(ui: &MainWindow, heading: &str, id: i32, kind: i32, image: Image) {
     let rows = ui.get_home_rows();
     for row_index in 0..rows.row_count() {
         let Some(row) = rows.row_data(row_index) else { continue };
@@ -277,7 +285,7 @@ fn patch_poster(ui: &MainWindow, heading: &str, id: i32, image: Image) {
         };
         for card in 0..items.row_count() {
             if let Some(mut poster) = items.row_data(card) {
-                if poster.id == id {
+                if poster.id == id && poster.kind == kind {
                     poster.poster = image.clone();
                     items.set_row_data(card, poster);
                 }
@@ -292,7 +300,50 @@ fn set_error(ui: &Weak<MainWindow>, message: &str) {
     let _ = ui.upgrade_in_event_loop(move |ui| ui.set_home_error(message));
 }
 
-/// The featured slides: popularity-ranked, always capped at PG-13 / TV-14 so
+/// The markets recommendations are drawn from, most important first (D70).
+pub const HOME_REGIONS: [&str; 2] = ["US", "GB"];
+
+/// Popular right now in one market. The quality floor and the release ceiling
+/// are applied by TMDb, so the candidate pool is already clean before it is
+/// ranked (D69, D70).
+pub fn regional_popular(kind: MediaKind, region: &str) -> ListRequest {
+    let mut params = market_params(kind, region, MIN_VOTES);
+    params.push(("sort_by".to_string(), "popularity.desc".to_string()));
+    discover_request(kind, params)
+}
+
+/// The all-time best rated list in one market, behind the same floor.
+pub fn top_rated(kind: MediaKind, region: &str) -> ListRequest {
+    // The list is otherwise headed by a 9.4 from forty votes.
+    let mut params = market_params(kind, region, TOP_RATED_VOTES);
+    params.push(("sort_by".to_string(), "vote_average.desc".to_string()));
+    discover_request(kind, params)
+}
+
+/// The featured banner keeps the PG-13 / TV-14 cap on top of the market floor,
+/// so the hero never headlines adult material whatever the mature filter says.
+fn hero_request(kind: MediaKind, region: &str) -> ListRequest {
+    let mut params = market_params(kind, region, MIN_VOTES);
+    params.push(("sort_by".to_string(), "popularity.desc".to_string()));
+    params.extend(certificate_params(kind));
+    discover_request(kind, params)
+}
+
+/// Every market request carries the same floor and release ceiling. TMDb wants
+/// each parameter once, so the vote-count minimum is a value here rather than
+/// something a caller appends again.
+fn market_params(kind: MediaKind, region: &str, min_votes: u32) -> Vec<(String, String)> {
+    vec![
+        ("region".to_string(), region.to_string()),
+        (release_ceiling(kind).to_string(), crate::tmdb::today()),
+        (
+            "vote_average.gte".to_string(),
+            format!("{:.1}", crate::recommend::MIN_RATING),
+        ),
+        ("vote_count.gte".to_string(), min_votes.to_string()),
+    ]
+}
+
 /// The TMDb parameter that caps a list at titles already out.
 fn release_ceiling(kind: MediaKind) -> &'static str {
     match kind {
@@ -320,41 +371,35 @@ fn load(ui: Weak<MainWindow>) {
         let loader = loader.clone();
         crate::app::runtime().spawn(async move {
             let today = crate::tmdb::today();
-            let mut movies: Vec<Title> = Vec::new();
-            let mut shows: Vec<Title> = Vec::new();
-            for region in ["US", "GB"] {
-                for (bucket, kind) in [(0u8, MediaKind::Movie), (1u8, MediaKind::Tv)] {
-                    let mut params = vec![
-                        ("sort_by".to_string(), "popularity.desc".to_string()),
-                        ("region".to_string(), region.to_string()),
-                    ];
-                    params.extend(certificate_params(kind));
-                    params.push((
-                        match kind {
-                            MediaKind::Movie => "primary_release_date.lte",
-                            MediaKind::Tv => "first_air_date.lte",
-                        }
-                        .to_string(),
-                        today.clone(),
-                    ));
-                    params.push((
-                        "vote_average.gte".to_string(),
-                        format!("{:.1}", crate::recommend::MIN_RATING),
-                    ));
-                    params.push(("vote_count.gte".to_string(), "150".to_string()));
-                    let list = discover_request(kind, params);
-                    match client.fetch(&list).await {
-                        Ok(titles) => {
-                            if bucket == 0 {
-                                movies.extend(titles);
-                            } else {
-                                shows.extend(titles);
-                            }
-                        }
-                        Err(error) => log::warn!("featured row failed: {error}"),
-                    }
+            // All four market lists at once: the banner only needs their first
+            // rows, so waiting for them one after another wastes a second.
+            let mut tasks = tokio::task::JoinSet::new();
+            for (market, region) in HOME_REGIONS.iter().enumerate() {
+                for kind in [MediaKind::Movie, MediaKind::Tv] {
+                    let client = client.clone();
+                    let list = hero_request(kind, region);
+                    tasks.spawn(async move { (market, kind, client.page(&list, 1).await) });
                 }
             }
+            // market 0 is the US, market 1 the UK.
+            let mut pools: [[Vec<Title>; 2]; 2] = [[Vec::new(), Vec::new()], [Vec::new(), Vec::new()]];
+            while let Some(joined) = tasks.join_next().await {
+                match joined {
+                    Ok((market, kind, Ok((titles, _)))) => {
+                        let bucket = usize::from(kind == MediaKind::Tv);
+                        pools[market][bucket].extend(titles);
+                    }
+                    Ok((_, _, Err(error))) => log::warn!("featured row failed: {error}"),
+                    Err(error) => log::warn!("featured task failed: {error}"),
+                }
+            }
+            let [[us_movies, us_shows], [uk_movies, uk_shows]] = pools;
+            // US first, then the UK, so a title in both markets is the US copy
+            // and the banner keeps its regional order.
+            let mut movies = us_movies;
+            movies.extend(uk_movies);
+            let mut shows = us_shows;
+            shows.extend(uk_shows);
             // Drop duplicates that appear in both markets.
             let mut seen = std::collections::HashSet::new();
             movies.retain(|title| seen.insert((title.id, title.kind)));
@@ -437,46 +482,47 @@ fn load(ui: Weak<MainWindow>) {
         });
     }
 
-    // The two suggestion shelves. Popularity in the US and the UK, not the
-    // global trending list, so the page reflects the viewer's market (D70).
-    for (heading, kind_label) in [(MOVIES_HEADING, "movie"), (TV_HEADING, "tv")] {
+    // The two suggestion shelves: the same US-then-UK popular lists Discover's
+    // default view asks for, so whichever page loads second is answered from
+    // the cache instead of the network (D70).
+    for (heading, kind) in [(MOVIES_HEADING, MediaKind::Movie), (TV_HEADING, MediaKind::Tv)] {
         let client = client.clone();
         let loader = loader.clone();
         let ui = ui.clone();
-        let mature = mature;
         crate::app::runtime().spawn(async move {
-            let kind = if kind_label == "movie" {
-                MediaKind::Movie
-            } else {
-                MediaKind::Tv
-            };
             let mut tasks = tokio::task::JoinSet::new();
-            for region in ["US", "GB"] {
+            for (market, region) in HOME_REGIONS.iter().enumerate() {
                 let client = client.clone();
-                let region = region.to_string();
-                let kind = kind;
-                let path = format!("{kind_label}/popular");
-                let mut params = vec![("region".to_string(), region)];
-                params.push((
-                    "vote_average.gte".to_string(),
-                    format!("{:.1}", crate::recommend::MIN_RATING),
-                ));
-                params.push(("vote_count.gte".to_string(), "150".to_string()));
-                let list = ListRequest { kind, path, params };
-                tasks.spawn(async move { client.fetch(&list).await });
+                let list = regional_popular(kind, region);
+                tasks.spawn(async move { (market, client.page(&list, 1).await) });
             }
-            let mut titles: Vec<Title> = Vec::new();
+            let mut pools: [Vec<Title>; 2] = [Vec::new(), Vec::new()];
+            let mut failure = None;
             while let Some(joined) = tasks.join_next().await {
                 match joined {
-                    Ok(Ok(fetched)) => titles.extend(fetched),
-                    Ok(Err(error)) => log::warn!("{heading} failed: {error}"),
+                    Ok((market, Ok((titles, _)))) => pools[market].extend(titles),
+                    Ok((_, Err(error))) => {
+                        log::warn!("{heading} failed: {error}");
+                        failure = Some(error.user_message());
+                    }
                     Err(error) => log::warn!("{heading} task failed: {error}"),
                 }
             }
+            let mut pools = pools;
             if mature {
-                titles = crate::mature::filter(client.clone(), titles).await;
+                for pool in pools.iter_mut() {
+                    *pool = crate::mature::filter(client.clone(), std::mem::take(pool)).await;
+                }
             }
-            titles = crate::recommend::shelf_titles(titles);
+            let [us, uk] = pools;
+            if us.is_empty() && uk.is_empty() {
+                if let Some(message) = failure {
+                    set_error(&ui, &message);
+                }
+                return;
+            }
+            // US titles rank first, UK titles fill what is left (D70).
+            let titles = crate::recommend::rank_home(us, uk, ROW_LIMIT);
             let titles_for_ui = titles.clone();
             let ui_for_ui = ui.clone();
             let _ = ui.upgrade_in_event_loop(move |ui| {
@@ -507,6 +553,7 @@ fn load_posters(
         let weak = ui.clone();
         let loader = loader.clone();
         let id = title.id as i32;
+        let kind = title.kind.code();
         crate::app::runtime().spawn(async move {
             let Ok(_permit) = permits().acquire().await else {
                 return;
@@ -516,7 +563,7 @@ fn load_posters(
             };
             let _ = weak.upgrade_in_event_loop(move |ui| {
                 let image = decoded.to_slint_image();
-                patch_poster(&ui, heading, id, image);
+                patch_poster(&ui, heading, id, kind, image);
             });
         });
     }

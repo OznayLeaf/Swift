@@ -43,10 +43,13 @@ pub async fn filter(client: Arc<Client>, titles: Vec<Title>) -> Vec<Title> {
         }
     }
 
-    // One IMDb request for everything we have never asked about.
+    // One IMDb request for everything we have never asked about. The same title
+    // appears in several lists, so the de-duplication set keeps that request
+    // from asking about it twice.
+    let mut seen: std::collections::HashSet<&String> = std::collections::HashSet::new();
     let mut unknown: Vec<String> = Vec::new();
     for id in imdb_ids.iter().flatten() {
-        if crate::parental::cached(id).is_none() && !unknown.contains(id) {
+        if crate::parental::cached(id).is_none() && seen.insert(id) {
             unknown.push(id.clone());
         }
     }

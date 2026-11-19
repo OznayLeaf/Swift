@@ -21,6 +21,10 @@
 //! take more than a couple of slots near the top, so a single genre cannot own
 //! the page. Everything is deterministic: the same candidates always rank the
 //! same way, so paging forward does not reshuffle the screen.
+//!
+//! The viewer's markets are US first and UK second, so `rank_home` scores the US
+//! pool with a small edge over the UK one. Quality still decides: the edge is
+//! worth less than half a rating point.
 
 use std::collections::{HashMap, HashSet};
 
@@ -37,6 +41,10 @@ const VOTE_PRIOR: f32 = 250.0;
 const MEAN_RATING: f32 = 6.8;
 /// Nothing under this rating is ever recommended, however popular it is.
 pub const MIN_RATING: f32 = 7.0;
+/// Edge a title gets for charting in the viewer's own market. Small on purpose:
+/// it decides near-ties in favour of the US list (then the UK one) without
+/// letting a mediocre home-market title beat a genuinely better foreign one.
+const HOME_MARKET_BONUS: f32 = 0.02;
 
 /// Japanese, Chinese or Korean animation is what reads as anime in a TMDb
 /// list; western animation (Pixar, adult sitcoms) is left alone.
@@ -48,12 +56,29 @@ pub fn is_anime(title: &Title) -> bool {
 /// Ranks and trims a page of candidates. Nothing unreleased, nothing under
 /// seven stars, no anime — for browsing, searching or a shelf.
 pub fn rank(titles: Vec<Title>, limit: usize) -> Vec<Title> {
+    rank_scored(
+        titles.into_iter().map(|title| (title, 0.0)).collect(),
+        limit,
+    )
+}
+
+/// Ranks the US pool ahead of the UK pool: US titles carry the home-market edge
+/// and are seen first, so where a title appears in both markets the US copy is
+/// the one that survives de-duplication.
+pub fn rank_home(us: Vec<Title>, uk: Vec<Title>, limit: usize) -> Vec<Title> {
+    let mut candidates = Vec::with_capacity(us.len() + uk.len());
+    candidates.extend(us.into_iter().map(|title| (title, HOME_MARKET_BONUS)));
+    candidates.extend(uk.into_iter().map(|title| (title, 0.0)));
+    rank_scored(candidates, limit)
+}
+
+fn rank_scored(candidates: Vec<(Title, f32)>, limit: usize) -> Vec<Title> {
     let watched = crate::storage::watched::store();
     let today = crate::tmdb::today();
     let mut seen: HashSet<(u64, MediaKind)> = HashSet::new();
-    let mut scored: Vec<(f32, Title)> = Vec::new();
+    let mut scored: Vec<(f32, Title)> = Vec::with_capacity(candidates.len());
 
-    for title in titles {
+    for (title, bonus) in candidates {
         if !seen.insert((title.id, title.kind)) {
             continue;
         }
@@ -69,7 +94,7 @@ pub fn rank(titles: Vec<Title>, limit: usize) -> Vec<Title> {
         if watched.has_title(title.id, title.kind) {
             continue;
         }
-        scored.push((score(&title), title));
+        scored.push((score(&title) + bonus, title));
     }
 
     scored.sort_by(|a, b| {
@@ -109,22 +134,6 @@ pub fn rank(titles: Vec<Title>, limit: usize) -> Vec<Title> {
         picked.push(title);
     }
     picked
-}
-
-/// Everything on a Home shelf: out already, rated at least seven, no anime, so
-/// every card in the row is one the viewer could watch tonight.
-pub fn shelf_titles(titles: Vec<Title>) -> Vec<Title> {
-    let today = crate::tmdb::today();
-    let mut kept: Vec<Title> = titles
-        .into_iter()
-        .filter(|title| {
-            title.is_released(&today)
-                && title.rating >= MIN_RATING
-                && !is_anime(title)
-        })
-        .collect();
-    kept.shrink_to_fit();
-    kept
 }
 
 /// 0–1: quality, how much attention it is getting, then freshness.
@@ -244,6 +253,48 @@ mod tests {
         let ranked = rank(mixed, 6);
         assert_eq!(ranked.len(), 6);
         assert!(ranked.iter().all(|title| !is_anime(title)));
+    }
+
+    #[test]
+    fn the_us_pool_edges_out_an_equal_uk_title() {
+        // Same quality, popularity and age, so only the market edge separates
+        // them.
+        let us = rank_home(vec![title(1, 8.0, 2025, 300.0, 18)], Vec::new(), 4);
+        let uk = rank_home(Vec::new(), vec![title(2, 8.0, 2025, 300.0, 18)], 4);
+        assert_eq!(us[0].id, 1);
+        assert_eq!(uk[0].id, 2, "the UK pool still fills a page on its own");
+
+        let mixed = rank_home(
+            vec![title(3, 8.0, 2025, 300.0, 18)],
+            vec![title(4, 8.0, 2025, 300.0, 18)],
+            2,
+        );
+        assert_eq!(mixed[0].id, 3, "US first when the two are otherwise equal");
+        assert_eq!(mixed.len(), 2, "the UK title still gets the free slot");
+    }
+
+    #[test]
+    fn a_better_uk_title_still_beats_a_weaker_us_one() {
+        let ranked = rank_home(
+            vec![title(1, 7.6, 2024, 200.0, 18)],
+            vec![title(2, 8.9, 2025, 900.0, 28)],
+            2,
+        );
+        assert_eq!(ranked[0].id, 2, "quality outweighs the home-market edge");
+    }
+
+    #[test]
+    fn rank_home_prefers_the_us_copy_of_a_title_in_both_markets() {
+        // The same title (one id) is popular in both markets; the ranked page
+        // must hold it once, and the filter rules still apply to both pools.
+        let uk_only = title(7, 6.5, 2025, 900.0, 18);
+        let ranked = rank_home(
+            vec![title(1, 8.2, 2025, 400.0, 18)],
+            vec![title(1, 8.2, 2025, 400.0, 18), uk_only],
+            4,
+        );
+        assert_eq!(ranked.len(), 1);
+        assert_eq!(ranked[0].id, 1);
     }
 
     #[test]
