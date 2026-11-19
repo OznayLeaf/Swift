@@ -151,34 +151,26 @@ pub fn autoplay() -> bool {
     get().autoplay
 }
 
-pub fn animations() -> bool {
-    get().animations
+/// A picker's entries: the empty code first, then every language. Both the
+/// audio and the caption menu are this list with a different leading label.
+fn languages(first: &str) -> Vec<(String, String)> {
+    let mut options = vec![(String::new(), first.to_string())];
+    options.extend(
+        LANGUAGES
+            .iter()
+            .map(|(code, name)| (code.to_string(), name.to_string())),
+    );
+    options
 }
 
 /// Audio menu entries: Auto, then every language.
 pub fn audio_options() -> Vec<(String, String)> {
-    let mut options = vec![(String::new(), "Auto".to_string())];
-    options.extend(
-        LANGUAGES
-            .iter()
-            .map(|(code, name)| (code.to_string(), name.to_string())),
-    );
-    options
+    languages("Auto")
 }
 
 /// Caption menu entries: Off, then every language.
 pub fn caption_options() -> Vec<(String, String)> {
-    let mut options = vec![(String::new(), "Off".to_string())];
-    options.extend(
-        LANGUAGES
-            .iter()
-            .map(|(code, name)| (code.to_string(), name.to_string())),
-    );
-    options
-}
-
-pub fn labels(options: &[(String, String)]) -> Vec<String> {
-    options.iter().map(|(_, name)| name.clone()).collect()
+    languages("Off")
 }
 
 /// Menu index of a language code, falling back to the first entry.

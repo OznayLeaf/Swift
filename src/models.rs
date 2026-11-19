@@ -117,11 +117,6 @@ impl StreamSource {
     pub fn is_hls(&self) -> bool {
         self.kind.eq_ignore_ascii_case("hls")
     }
-
-    /// True when the URL points at the local engine proxy rather than the origin.
-    pub fn proxied(&self) -> bool {
-        self.url.starts_with("http://127.0.0.1") || self.url.starts_with("http://localhost")
-    }
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -135,8 +130,6 @@ pub struct SubtitleTrack {
 
 #[derive(Debug, Clone, Deserialize)]
 pub struct ResolvedMedia {
-    #[serde(default, rename = "responseId")]
-    pub response_id: String,
     #[serde(default)]
     pub sources: Vec<StreamSource>,
     #[serde(default)]

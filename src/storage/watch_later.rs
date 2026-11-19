@@ -3,19 +3,15 @@
 //! Entries cache just enough title data to render the page offline: id, kind,
 //! name, year, poster path and rating. Newest additions come first.
 
-use std::path::PathBuf;
-use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Mutex, OnceLock};
-use std::time::Duration;
+use std::sync::OnceLock;
 
 use serde::{Deserialize, Serialize};
 
-use super::{dir, read_json, unix_now, write_json_atomic};
+use super::list::Store as List;
+use super::unix_now;
 use crate::models::{MediaKind, Title};
 
-const VERSION: u32 = 1;
 const FILE_NAME: &str = "watch_later.json";
-const FLUSH_DELAY: Duration = Duration::from_millis(400);
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Entry {
@@ -65,149 +61,55 @@ impl Entry {
     }
 }
 
-#[derive(Debug, Default, Serialize, Deserialize)]
-struct File {
-    #[serde(default)]
-    version: u32,
-    #[serde(default)]
-    items: Vec<Entry>,
-}
-
 pub struct Store {
-    path: PathBuf,
-    items: Mutex<Vec<Entry>>,
-    dirty: AtomicBool,
-    flush_scheduled: AtomicBool,
+    list: List<Entry>,
 }
 
 impl Store {
-    fn load() -> Self {
-        let path = dir()
-            .map(|dir| dir.join(FILE_NAME))
-            .unwrap_or_else(|| PathBuf::from(FILE_NAME));
-        let items = read_json::<File>(&path)
-            .map(|file| {
-                if file.version > VERSION {
-                    log::warn!(
-                        "watch_later.json is version {} but this build knows {VERSION}",
-                        file.version
-                    );
-                }
-                file.items
-            })
-            .unwrap_or_default();
-        log::info!("watch later: {} saved titles", items.len());
-        Self {
-            path,
-            items: Mutex::new(items),
-            dirty: AtomicBool::new(false),
-            flush_scheduled: AtomicBool::new(false),
-        }
-    }
-
     pub fn items(&self) -> Vec<Entry> {
-        self.items
-            .lock()
-            .map(|items| items.clone())
-            .unwrap_or_default()
+        self.list.items()
     }
 
     pub fn contains(&self, id: u64, kind: MediaKind) -> bool {
-        self.items
-            .lock()
-            .map(|items| items.iter().any(|item| item.id == id && item.kind == kind))
-            .unwrap_or(false)
+        self.list
+            .find(|item| item.id == id && item.kind == kind)
+            .is_some()
     }
 
     /// Adds at the front. Returns false when it was already saved.
     pub fn add(&self, entry: Entry) -> bool {
-        let Ok(mut items) = self.items.lock() else {
-            return false;
-        };
-        if items.iter().any(|item| item.id == entry.id && item.kind == entry.kind) {
-            return false;
-        }
-        items.insert(0, entry);
-        drop(items);
-        self.touch();
-        true
-    }
-
-    /// Removes an entry and hands it back with its position, for Undo.
-    pub fn remove(&self, id: u64, kind: MediaKind) -> Option<(usize, Entry)> {
-        let Ok(mut items) = self.items.lock() else {
-            return None;
-        };
-        let index = items
-            .iter()
-            .position(|item| item.id == id && item.kind == kind)?;
-        let entry = items.remove(index);
-        drop(items);
-        self.touch();
-        Some((index, entry))
-    }
-
-    pub fn restore(&self, index: usize, entry: Entry) {
-        let Ok(mut items) = self.items.lock() else {
-            return;
-        };
-        let index = index.min(items.len());
-        items.insert(index, entry);
-        drop(items);
-        self.touch();
-    }
-
-    fn touch(&self) {
-        self.dirty.store(true, Ordering::Relaxed);
-        schedule_flush();
-    }
-
-    fn flush(&self) {
-        let Ok(items) = self.items.lock() else { return };
-        let file = File {
-            version: VERSION,
-            items: items.clone(),
-        };
-        drop(items);
-        self.dirty.store(false, Ordering::Relaxed);
-        match write_json_atomic(&self.path, &file) {
-            Ok(()) => log::debug!("saved {} watch later entries", file.items.len()),
-            Err(error) => log::error!("could not write {}: {error}", self.path.display()),
-        }
-    }
-}
-
-/// One debounce timer per burst of edits, then a single atomic write.
-fn schedule_flush() {
-    let store = store();
-    if store.flush_scheduled.swap(true, Ordering::SeqCst) {
-        return;
-    }
-    crate::app::runtime().spawn(async move {
-        loop {
-            tokio::time::sleep(FLUSH_DELAY).await;
-            if !store.dirty.load(Ordering::Relaxed) {
-                break;
+        self.list.update(move |items| {
+            if items
+                .iter()
+                .any(|item| item.id == entry.id && item.kind == entry.kind)
+            {
+                return (false, false);
             }
-            store.flush();
-        }
-        store.flush_scheduled.store(false, Ordering::SeqCst);
-        // An edit that landed after the last check still gets written.
-        if store.dirty.load(Ordering::Relaxed) {
-            schedule_flush();
-        }
-    });
+            items.insert(0, entry);
+            (true, true)
+        })
+    }
+
+    /// Removes an entry. True when there was one to remove.
+    pub fn remove(&self, id: u64, kind: MediaKind) -> bool {
+        self.list.update(|items| {
+            let before = items.len();
+            items.retain(|item| !(item.id == id && item.kind == kind));
+            let removed = items.len() != before;
+            (removed, removed)
+        })
+    }
 }
 
 static STORE: OnceLock<Store> = OnceLock::new();
 
 pub fn store() -> &'static Store {
-    STORE.get_or_init(Store::load)
+    STORE.get_or_init(|| {
+        let store = Store {
+            list: List::load(FILE_NAME),
+        };
+        log::info!("watch later: {} saved titles", store.list.items().len());
+        store
+    })
 }
 
-impl Store {
-    /// Writes immediately. Used on shutdown and by tests.
-    pub fn flush_now(&self) {
-        self.flush();
-    }
-}

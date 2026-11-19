@@ -8,10 +8,9 @@ pub mod cache;
 mod client;
 pub mod defaults;
 
-pub use cache::DiskCache;
 pub use client::{
-    image_url, Client, Detail, Episode, Error, ListRequest, Season, API_BASE, BACKDROP_SIZE,
-    BACKDROP_TARGET_WIDTH, POSTER_SIZE, POSTER_TARGET_WIDTH,
+    image_url, Client, Detail, Episode, Error, ListRequest, BACKDROP_SIZE, BACKDROP_TARGET_WIDTH,
+    POSTER_SIZE, POSTER_TARGET_WIDTH,
 };
 pub use defaults::{DEFAULT_TMDB_TOKEN, DEFAULT_TMDB_V3_KEY};
 

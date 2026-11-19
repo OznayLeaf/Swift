@@ -17,7 +17,6 @@ use std::cell::RefCell;
 use std::sync::Arc;
 
 use slint::{ComponentHandle, Image, Model, ModelRc, SharedString, VecModel, Weak};
-use tokio::sync::Semaphore;
 
 use crate::cards;
 use crate::models::{MediaKind, Title};
@@ -26,7 +25,6 @@ use crate::{CatalogRow, HeroData, MainWindow, Poster};
 
 const ROW_LIMIT: usize = 14;
 const HERO_COUNT: usize = 5;
-const POSTER_CONCURRENCY: usize = 8;
 /// Width of the blurred app backdrop. Small enough that the box blur is free.
 const BACKDROP_BLUR_WIDTH: u32 = 96;
 
@@ -49,13 +47,13 @@ impl RowData {
     }
 }
 
-/// Certification ceiling applied to the featured banners. TMDb filters it
-/// server-side, so paging stays consistent.
 /// Votes a title needs before its rating is worth averaging (D69).
 pub const MIN_VOTES: u32 = 150;
 /// The all-time best rated list needs more: a 9.4 from forty votes heads it.
 const TOP_RATED_VOTES: u32 = 300;
 
+/// Certification ceiling applied to the featured banners. TMDb filters it
+/// server-side, so paging stays consistent.
 pub fn certificate_params(kind: MediaKind) -> Vec<(String, String)> {
     let ceiling = match kind {
         MediaKind::Movie => "PG-13",
@@ -91,8 +89,6 @@ thread_local! {
 }
 
 pub fn start(ui: &MainWindow) {
-    crate::services::init();
-
     let weak = ui.as_weak();
     ui.on_home_retry({
         let weak = weak.clone();
@@ -171,7 +167,6 @@ pub fn refresh_saved(ui: &Weak<MainWindow>) {
     let entries = crate::storage::watch_later::store().items();
 
     let entries_for_ui = entries.clone();
-    let ui_for_ui = ui.clone();
     let _ = ui.upgrade_in_event_loop(move |ui| {
         let titles: Vec<Title> = entries_for_ui.iter().map(|entry| entry.to_title()).collect();
         ROWS.with(|rows| {
@@ -232,25 +227,10 @@ pub fn publish_backdrop(ui: &MainWindow) {
 pub fn refresh_marks(ui: &Weak<MainWindow>) {
     let ui = ui.clone();
     let _ = ui.upgrade_in_event_loop(|ui| {
-        let store = crate::storage::watched::store();
         let rows = ui.get_home_rows();
         for index in 0..rows.row_count() {
             let Some(row) = rows.row_data(index) else { continue };
-            let Some(items) = row.items.as_any().downcast_ref::<VecModel<Poster>>() else {
-                continue;
-            };
-            for card in 0..items.row_count() {
-                if let Some(mut poster) = items.row_data(card) {
-                    let watched = store.has_title(
-                        poster.id.max(0) as u64,
-                        MediaKind::from_code(poster.kind),
-                    );
-                    if poster.watched != watched {
-                        poster.watched = watched;
-                        items.set_row_data(card, poster);
-                    }
-                }
-            }
+            crate::cards::sync_watched(&row.items);
         }
     });
 }
@@ -280,17 +260,9 @@ fn patch_poster(ui: &MainWindow, heading: &str, id: i32, kind: i32, image: Image
         if row.heading.as_str() != heading {
             continue;
         }
-        let Some(items) = row.items.as_any().downcast_ref::<VecModel<Poster>>() else {
-            continue;
-        };
-        for card in 0..items.row_count() {
-            if let Some(mut poster) = items.row_data(card) {
-                if poster.id == id && poster.kind == kind {
-                    poster.poster = image.clone();
-                    items.set_row_data(card, poster);
-                }
-            }
-        }
+        crate::cards::edit_cards(&row.items, id, Some(kind), |poster| {
+            poster.poster = image.clone();
+        });
     }
 }
 
@@ -508,13 +480,10 @@ fn load(ui: Weak<MainWindow>) {
                     Err(error) => log::warn!("{heading} task failed: {error}"),
                 }
             }
-            let mut pools = pools;
+            let [mut us, mut uk] = pools;
             if mature {
-                for pool in pools.iter_mut() {
-                    *pool = crate::mature::filter(client.clone(), std::mem::take(pool)).await;
-                }
+                (us, uk) = crate::mature::filter_pair(client.clone(), us, uk).await;
             }
-            let [us, uk] = pools;
             if us.is_empty() && uk.is_empty() {
                 if let Some(message) = failure {
                     set_error(&ui, &message);
@@ -555,9 +524,6 @@ fn load_posters(
         let id = title.id as i32;
         let kind = title.kind.code();
         crate::app::runtime().spawn(async move {
-            let Ok(_permit) = permits().acquire().await else {
-                return;
-            };
             let Ok(decoded) = loader.load(&url, tmdb::POSTER_TARGET_WIDTH).await else {
                 return;
             };
@@ -567,9 +533,4 @@ fn load_posters(
             });
         });
     }
-}
-
-fn permits() -> &'static Arc<Semaphore> {
-    static PERMITS: std::sync::OnceLock<Arc<Semaphore>> = std::sync::OnceLock::new();
-    PERMITS.get_or_init(|| Arc::new(Semaphore::new(POSTER_CONCURRENCY)))
 }

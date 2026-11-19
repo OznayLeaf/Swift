@@ -1,0 +1,46 @@
+import { Theme } from "../theme.slint";
+
+// One selectable row in a sheet list: the label, the accent on the selected
+// entry, and the tap. The settings picker and the player's three menus differ
+// only in sizes and tints, so they share this row.
+export component PickerRow inherits Rectangle {
+    in property <string> label;
+    in property <bool> selected: false;
+    in property <length> row-height: 44px;
+    // Left inset of the label, and the space kept clear on its right.
+    in property <length> label-inset: Theme.space-3;
+    in property <length> label-right-inset: Theme.space-1;
+    in property <length> label-size: Theme.font-caption;
+    in property <brush> selected-background: transparent;
+    in property <brush> pressed-background: transparent;
+    // 0ms leaves the row instant, which is the player's look.
+    in property <duration> motion: 0ms;
+    callback clicked;
+
+    width: 100%;
+    height: root.row-height;
+    border-radius: 12px;
+    background: root.selected
+        ? root.selected-background
+        : (touch.pressed ? root.pressed-background : transparent);
+
+    animate background { duration: root.motion; easing: ease-out; }
+
+    Text {
+        x: root.label-inset;
+        text: root.label;
+        color: root.selected ? Theme.accent : Theme.text-primary;
+        font-size: root.label-size;
+        font-weight: root.selected ? Theme.weight-semibold : Theme.weight-regular;
+        vertical-alignment: center;
+        width: parent.width - root.label-inset - root.label-right-inset;
+        height: 100%;
+        overflow: elide;
+    }
+
+    touch := TouchArea {
+        width: 100%;
+        height: 100%;
+        clicked => { root.clicked(); }
+    }
+}

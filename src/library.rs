@@ -4,15 +4,11 @@
 //! The shelf model itself lives in `home.rs`, so saving a title and finishing
 //! one playback both end in the same place.
 
-use slint::{ComponentHandle, Weak};
+use slint::Weak;
 
 use crate::models::Title;
 use crate::storage::watch_later::{Entry, store};
 use crate::MainWindow;
-
-pub fn start(ui: &MainWindow) {
-    crate::home::refresh_saved(&ui.as_weak());
-}
 
 /// Adds the entry to (or removes it from) the saved shelf.
 pub fn toggle(ui: &Weak<MainWindow>, title: &Title) -> bool {

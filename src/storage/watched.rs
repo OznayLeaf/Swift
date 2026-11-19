@@ -5,19 +5,15 @@
 //! episode. The store is separate from `progress.json` because the two answer
 //! different questions: progress is where to resume, this is what is done.
 
-use std::path::PathBuf;
-use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Mutex, OnceLock};
-use std::time::Duration;
+use std::sync::OnceLock;
 
 use serde::{Deserialize, Serialize};
 
-use super::{dir, read_json, unix_now, write_json_atomic};
+use super::list::Store as List;
+use super::unix_now;
 use crate::models::MediaKind;
 
-const VERSION: u32 = 1;
 const FILE_NAME: &str = "watched.json";
-const FLUSH_DELAY: Duration = Duration::from_millis(400);
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Entry {
@@ -35,45 +31,11 @@ pub struct Entry {
     pub watched_at: i64,
 }
 
-#[derive(Debug, Default, Serialize, Deserialize)]
-struct File {
-    #[serde(default)]
-    version: u32,
-    #[serde(default)]
-    items: Vec<Entry>,
-}
-
 pub struct Store {
-    path: PathBuf,
-    items: Mutex<Vec<Entry>>,
-    dirty: AtomicBool,
-    flush_scheduled: AtomicBool,
+    list: List<Entry>,
 }
 
 impl Store {
-    fn load() -> Self {
-        let path = dir()
-            .map(|dir| dir.join(FILE_NAME))
-            .unwrap_or_else(|| PathBuf::from(FILE_NAME));
-        let items = read_json::<File>(&path)
-            .map(|file| file.items)
-            .unwrap_or_default();
-        log::info!("watched: {} finished titles", items.len());
-        Self {
-            path,
-            items: Mutex::new(items),
-            dirty: AtomicBool::new(false),
-            flush_scheduled: AtomicBool::new(false),
-        }
-    }
-
-    pub fn items(&self) -> Vec<Entry> {
-        self.items
-            .lock()
-            .map(|items| items.clone())
-            .unwrap_or_default()
-    }
-
     /// One exact play: the film, or one episode of a show.
     pub fn contains(
         &self,
@@ -82,87 +44,49 @@ impl Store {
         season: Option<u16>,
         episode: Option<u16>,
     ) -> bool {
-        self.items
-            .lock()
-            .map(|items| {
-                items.iter().any(|item| {
-                    item.id == id
-                        && item.kind == kind
-                        && item.season == season
-                        && item.episode == episode
-                })
+        self.list
+            .find(|item| {
+                item.id == id
+                    && item.kind == kind
+                    && item.season == season
+                    && item.episode == episode
             })
-            .unwrap_or(false)
+            .is_some()
     }
 
     /// Any finished episode: what a show's card asks before drawing its eye.
     pub fn has_title(&self, id: u64, kind: MediaKind) -> bool {
-        self.items
-            .lock()
-            .map(|items| items.iter().any(|item| item.id == id && item.kind == kind))
-            .unwrap_or(false)
+        self.list
+            .find(|item| item.id == id && item.kind == kind)
+            .is_some()
     }
 
     pub fn mark(&self, entry: Entry) {
-        let Ok(mut items) = self.items.lock() else {
-            return;
-        };
-        let key = (entry.id, entry.kind, entry.season, entry.episode);
-        if items
-            .iter()
-            .any(|item| (item.id, item.kind, item.season, item.episode) == key)
-        {
-            return;
-        }
-        let mut entry = entry;
-        entry.watched_at = unix_now();
-        log::info!("marked watched: {}", entry.name);
-        items.insert(0, entry);
-        drop(items);
-        self.dirty.store(true, Ordering::Relaxed);
-        schedule_flush();
-    }
-
-    fn flush(&self) {
-        let Ok(items) = self.items.lock() else { return };
-        let file = File {
-            version: VERSION,
-            items: items.clone(),
-        };
-        drop(items);
-        self.dirty.store(false, Ordering::Relaxed);
-        if let Err(error) = write_json_atomic(&self.path, &file) {
-            log::error!("could not write {}: {error}", self.path.display());
-        }
-    }
-
-    pub fn flush_now(&self) {
-        self.flush();
-    }
-}
-
-fn schedule_flush() {
-    let store = store();
-    if store.flush_scheduled.swap(true, Ordering::SeqCst) {
-        return;
-    }
-    crate::app::runtime().spawn(async move {
-        loop {
-            tokio::time::sleep(FLUSH_DELAY).await;
-            if !store.dirty.load(Ordering::Relaxed) {
-                break;
+        self.list.update(move |items| {
+            let key = (entry.id, entry.kind, entry.season, entry.episode);
+            if items
+                .iter()
+                .any(|item| (item.id, item.kind, item.season, item.episode) == key)
+            {
+                return ((), false);
             }
-            store.flush();
-        }
-        store.flush_scheduled.store(false, Ordering::SeqCst);
-        if store.dirty.load(Ordering::Relaxed) {
-            schedule_flush();
-        }
-    });
+            let mut entry = entry;
+            entry.watched_at = unix_now();
+            log::info!("marked watched: {}", entry.name);
+            items.insert(0, entry);
+            ((), true)
+        });
+    }
 }
 
 static STORE: OnceLock<Store> = OnceLock::new();
 
 pub fn store() -> &'static Store {
-    STORE.get_or_init(Store::load)
+    STORE.get_or_init(|| {
+        let store = Store {
+            list: List::load(FILE_NAME),
+        };
+        log::info!("watched: {} finished titles", store.list.items().len());
+        store
+    })
 }

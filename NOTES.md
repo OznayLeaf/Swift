@@ -678,3 +678,96 @@ because every page changed shape.
   provider-side miss for that title, shown as a retryable player error.
 - The detail screen has About and Episodes tabs only: TMDb would need a credits request for a Cast
   tab and a recommendations request for Similar, and neither is wired yet.
+
+## Phase 7 — audit and cleanup pass
+
+A whole-project audit (dead references checked, not assumed) drove thirteen batches. Every batch keeps
+the product behaviour identical: same recommendation rules, same Discover result sets, same JNI
+signatures and event codes, same layout and copy.
+
+### Decisions
+
+- **D72 — `Engine`/`EngineState` and their watch channel are gone.** The only caller discarded the
+  returned receiver, so the engine handle was a detached task nothing could observe. `start` now
+  spawns the supervisor directly.
+- **D73 — `preferences::engine_status` was a second writer of a value `engine::set_status` already
+  owns**; with zero callers it is deleted rather than redirected.
+- **D74 — The three debounced JSON stores became one `storage::list::Store<T>`.** `watch_later`,
+  `watched` and `progress` are thin newtypes over it and keep their public methods, so call sites are
+  unchanged. The generic store loads through `serde_json::Value` because deriving `Deserialize` on a
+  generic `File<T>` demands `T: Default` and the derive is imperfect (E0277).
+- **D75 — Every temp file is unique.** `storage::temp_path` appends the pid and an atomic counter; both
+  `write_json_atomic` and the image cache use it, so a crash mid-write can no longer leave two writers
+  sharing `*.tmp`.
+- **D76 — The caches are bounded.** `storage::prune_dir(dir, keep)` keeps the newest 600 files in the
+  TMDb and image caches and runs from both constructors. Nothing evicted before this; the image cache
+  on the test device had grown past 300 files in a day.
+- **D77 — One overlap gate per image URL.** `Loader` holds `Mutex<HashMap<String, Arc<Semaphore>>>` and
+  releases the gate when the last waiter leaves, so a cold start decodes each poster once instead of
+  once per shelf that wants it. `home::permits()` and its `POSTER_CONCURRENCY` semaphore are deleted:
+  the loader's own gate already limits the work.
+- **D78 — The US and UK pools are filtered in one pass.** `mature::filter_pair` takes one mask per pool
+  and logs both counts; the two IMDb round trips that `filter` used to make serially became one
+  concurrent pair. `filter` stays for single-pool callers.
+- **D79 — Insets are pushed, not polled.** `nativeSetInsets` calls `engine::push_insets()` directly and
+  the permanent 300 ms polling thread is deleted. Nothing polls the UI thread ever again; the log line
+  dropped to debug because it now fires per inset change.
+- **D80 — JNI calls share one attach path.** `player/bridge::with_bridge` attaches, calls, logs and
+  clears a pending exception in one place; the closure returns `Result<()>` so no JNI value's lifetime
+  can escape the attachment.
+- **D81 — Poster patching shares one helper.** `cards::edit_cards` and `cards::sync_watched` replace
+  the three hand-rolled "patch the visible card for this id" loops in Home, Discover and Continue
+  Watching.
+- **D82 — The settings picker and the three player menus share `PickerRow`.** Sizes, insets, font,
+  selected tint, pressed tint and background animation are properties, so each screen keeps exactly the
+  look it had; the four copies of the row markup are gone.
+- **D83 — `parental::remember` writes only when a level actually changed.** The in-memory map was
+  already a cache; the write was happening on every lookup.
+- **D84 — Discover sends one `vote_count.gte`.** The 300-vote push for "Top rated" is deleted and the
+  remaining floor reads `home::MIN_VOTES` (150), so every sort — including Top rated — keeps exactly
+  the result set it had. `home::TOP_RATED_VOTES` stays private to `home`.
+- **D85 — The audio and caption menus are one list.** `storage::settings::languages(first)` builds
+  "empty code, then every language" once; `audio_options()` and `caption_options()` differ only in
+  their leading label.
+- **D86 — The dead UI surface is gone:** `DetailData.blur` (which cost a full-size poster decode per
+  detail open), `PlayerPage.duration` (written every tick, never read), `row.slint`'s `see-all` branch
+  and `Theme.destructive`.
+- **D87 — Dead-but-documented left in place.** `ProviderRef{id, name}` and `StreamSource.provider` are
+  read by nothing but mirror the engine's JSON, so they stay and produce the only two `dead_code`
+  warnings. `player::language_name` also stays separate from `settings::LANGUAGES`: it resolves
+  three-letter ISO codes from the stream (`eng`, `fra`, `zho`) that the menu deliberately does not list,
+  because adding them would put duplicate rows in the picker.
+
+### Recorded measurements (emulator DutchReaderTest, x86_64)
+
+| Check | Result |
+|---|---|
+| `./gradlew :app:assembleDebug -PrustAbis=x86_64` | BUILD SUCCESSFUL (42 tasks) |
+| `cargo ndk -t x86_64 test --lib` on device | 18 passed, 0 failed (`--test-threads=1`) |
+| Cache pruning at cold start | `pruned 14 cache files from …/cache/tmdb`, `pruned 305 cache files from …/cache/images` |
+| Mature filter, one pass per pair | `kept 37 of 80 US and 37 of 80 UK titles in 835 ms` (Discover's 80-title pool); `kept 3 of 20 …` and `kept 13 of 20 …` for the Home shelves |
+| Discover payload after the vote-floor change | `discover page 1: 20 titles, 279 pages, has_more true` — same 20 titles, same page count |
+
+No before/after speedup is claimed: the mature-filter figure above was captured once, after the change,
+and the emulator's software GL makes timing unrepresentative.
+
+### Verified on the emulator
+
+| Check | Result |
+|---|---|
+| Home | Hero, dot strip, Continue Watching shelf with its poster, nav pill — unchanged |
+| Settings | Mature/Autoplay switches, Languages rows (`English` / `Off`), engine row `Ready · 12 providers` |
+| Audio picker | Sheet slides up through `PickerRow`: `Auto`, `English` selected in accent, `Italian`, `Spanish`, `French`, `German`; `Close` above the nav pill |
+| Discover | Two-column ranked grid with posters, star ratings and Movie/Show chips |
+| Detail | Backdrop header, back/save circles, title, PG-13 chip, overview, Play/Save, About tab — the blur strip removal changed nothing visible |
+| Player | Stream plays; controls show `English (en)` / `Subtitles` / `Quality`; the Quality sheet lists `Auto` (selected), `720p`, `480p` in `PickerRow` |
+| Logs | No panic, no `AndroidRuntime` error, no `TMDb returned HTTP 400` during the run |
+
+### Not verified
+
+- The player's **Subtitles** and **Audio language** sheets were rebuilt on the same `PickerRow` as
+  Quality, and Quality was exercised on device; the other two were not opened in this pass.
+- Battery wakeups were not measured with `dumpsys batterystats`: the 300 ms polling thread is gone
+  from the source, but the wakeup count was not captured before the change, so no number is reported.
+- The single-flight image gate is proven by construction (`inflight` map) and by a clean cold start;
+  the fetch counter that would show "one network fetch per poster instead of two" was not instrumented.

@@ -136,7 +136,6 @@ export component MainWindow inherits Window {
     in-out property <bool> player-buffering: false;
     in-out property <bool> player-controls: true;
     in-out property <float> player-progress: 0;
-    in-out property <float> player-duration: 0;
     in-out property <string> player-time-label: "";
     in-out property <bool> player-locked: false;
     // 0 = fit, 1 = crop, 2 = stretch. Kotlin sizes the video surface from it.
@@ -157,7 +156,6 @@ export component MainWindow inherits Window {
     callback player-toggle-play;
     callback player-seek(float);
     callback player-skip(int);
-    callback player-retry;
     callback player-toggle-lock;
     callback player-cycle-aspect;
     callback player-toggle-controls;
@@ -365,7 +363,6 @@ export component MainWindow inherits Window {
         buffering: root.player-buffering;
         controls: root.player-controls;
         progress: root.player-progress;
-        duration: root.player-duration;
         time-label: root.player-time-label;
         locked: root.player-locked;
         aspect: root.player-aspect;

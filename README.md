@@ -6,10 +6,10 @@ entirely on the device** inside the app's own Node.js runtime.
 
 ## Status
 
-Phase 1 (skeleton + engine spike) is complete: the APK builds, installs and
-launches, the five-tab shell renders with correct safe areas, and CinePro runs
-in a separate `:engine` process returning real stream sources for a TMDb id
-with no Redis, no server and no PC involved.
+The app builds, installs and launches: the three-tab shell (Home, Discover,
+Settings) renders with correct safe areas, the catalog and the player are live,
+and CinePro runs in a separate `:engine` process returning real stream sources
+for a TMDb id with no Redis, no server and no PC involved.
 
 See `architecture.md` for the full design and `NOTES.md` for decisions,
 measurements and known limitations.

@@ -4,7 +4,7 @@
 //! Bodies are stored verbatim under a stable hash of the request, so a cold
 //! start offline can still paint the last known catalog.
 
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 use std::time::{Duration, SystemTime};
 
 /// Lists change slowly enough for this; details get a longer TTL (§7).
@@ -13,6 +13,10 @@ pub const DETAIL_TTL: Duration = Duration::from_secs(24 * 60 * 60);
 /// A title's IMDb id never changes, and the mature filter needs it for every
 /// list item it checks, so the lookup is kept for a month.
 pub const EXTERNAL_TTL: Duration = Duration::from_secs(30 * 24 * 60 * 60);
+/// Files kept on disk. A session writes a few dozen; the cap is high enough
+/// that a warm start still paints every page from cache and low enough that
+/// the directory cannot grow without bound.
+const CACHE_FILES: usize = 600;
 
 #[derive(Debug, Clone)]
 pub struct DiskCache {
@@ -25,6 +29,7 @@ impl DiskCache {
             if let Err(error) = std::fs::create_dir_all(dir) {
                 log::warn!("could not create the catalog cache at {}: {error}", dir.display());
             }
+            crate::storage::prune_dir(dir, CACHE_FILES);
         }
         Self { dir }
     }
@@ -80,7 +85,4 @@ impl DiskCache {
         }
     }
 
-    pub fn dir(&self) -> Option<&Path> {
-        self.dir.as_deref()
-    }
 }

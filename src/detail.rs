@@ -23,7 +23,6 @@ static UI: OnceLock<Weak<MainWindow>> = OnceLock::new();
 struct State {
     detail: Option<Detail>,
     season: u16,
-    saved: bool,
     /// The loaded season's episodes: (season, episode, title).
     episodes: Vec<(u16, u16, String)>,
 }
@@ -114,11 +113,9 @@ pub fn open(ui: &Weak<MainWindow>, id: u64, kind: MediaKind) {
     crate::app::runtime().spawn(async move {
         match client.detail(id, kind).await {
             Ok(detail) => {
-                let ui_for_ui = weak.clone();
                 let _ = weak.upgrade_in_event_loop(move |ui| {
                     apply_detail(&ui, detail);
                 });
-                let _ = ui_for_ui;
             }
             Err(error) => {
                 log::warn!("detail {id} failed: {error}");
@@ -148,7 +145,7 @@ fn apply_detail(ui: &MainWindow, detail: Detail) {
         .collect();
     let first_season = detail.seasons.first().map(|season| season.number).unwrap_or(1);
 
-    ui.set_detail(detail_data(&detail, Image::default(), Image::default()));
+    ui.set_detail(detail_data(&detail, Image::default()));
     ui.set_detail_saved(saved);
     ui.set_detail_season(first_season as i32);
     ui.set_detail_seasons(ModelRc::new(VecModel::from(seasons)));
@@ -161,15 +158,12 @@ fn apply_detail(ui: &MainWindow, detail: Detail) {
         let mut state = state.borrow_mut();
         state.detail = Some(detail.clone());
         state.season = first_season;
-        state.saved = saved;
     });
 
-    // The page paints the artwork blurred behind its content, so a title with
-    // no backdrop still gets its poster as that backdrop layer.
-    match (detail.backdrop_path.clone(), detail.poster_path.clone()) {
-        (Some(path), _) => load_backdrop(ui, path, true),
-        (None, Some(path)) => load_backdrop(ui, path, false),
-        (None, None) => {}
+    // The header shows the backdrop when TMDb has one; without artwork the
+    // gradient alone is painted (D63).
+    if let Some(path) = detail.backdrop_path.clone() {
+        load_backdrop(ui, path);
     }
     if kind == MediaKind::Tv {
         load_season(ui, first_season);
@@ -180,7 +174,7 @@ fn apply_detail(ui: &MainWindow, detail: Detail) {
     }
 }
 
-fn detail_data(detail: &Detail, backdrop: Image, blur: Image) -> DetailData {
+fn detail_data(detail: &Detail, backdrop: Image) -> DetailData {
     let mut meta: Vec<String> = Vec::new();
     if let Some(year) = detail.year {
         meta.push(year.to_string());
@@ -202,7 +196,6 @@ fn detail_data(detail: &Detail, backdrop: Image, blur: Image) -> DetailData {
         overview: detail.overview.as_str().into(),
         genres: detail.genre_line().into(),
         backdrop,
-        blur,
         rating: if detail.rating > 0.0 {
             format!("{:.1}", detail.rating).into()
         } else {
@@ -245,10 +238,8 @@ fn format_duration(minutes: u32) -> String {
     }
 }
 
-/// Loads the artwork behind the page. `as_header` also replaces the sharp
-/// artwork at the top; without a backdrop the poster only feeds the blur, so a
-/// portrait image is never stretched across the header.
-fn load_backdrop(ui: &MainWindow, path: String, as_header: bool) {
+/// Loads the backdrop that fills the top of the page.
+fn load_backdrop(ui: &MainWindow, path: String) {
     let Some(loader) = crate::services::loader() else {
         return;
     };
@@ -258,22 +249,15 @@ fn load_backdrop(ui: &MainWindow, path: String, as_header: bool) {
         match loader.load(&url, tmdb::BACKDROP_TARGET_WIDTH).await {
             Ok(decoded) => {
                 let _ = weak.upgrade_in_event_loop(move |ui| {
-                    // A `slint::Image` is not `Send`, so the current header
-                    // is read here, on the UI thread, not before the await.
-                    let image = if as_header {
-                        decoded.to_slint_image()
-                    } else {
-                        ui.get_detail().backdrop.clone()
-                    };
-                    // The page is plain black below the header (D63), so no
-                    // blurred copy of the artwork is needed behind it.
-                    let blur = Image::default();
+                    // A `slint::Image` is not `Send`, so it is converted here,
+                    // on the UI thread, after the await.
+                    let image = decoded.to_slint_image();
                     STATE.with(|state| {
                         let state = state.borrow();
                         let Some(detail) = state.detail.as_ref() else {
                             return;
                         };
-                        ui.set_detail(detail_data(detail, image, blur));
+                        ui.set_detail(detail_data(detail, image));
                     });
                 });
             }
@@ -488,7 +472,6 @@ fn toggle_saved(ui: &Weak<MainWindow>) {
 
     let title = detail.to_title();
     let saved = crate::library::toggle(ui, &title);
-    STATE.with(|state| state.borrow_mut().saved = saved);
     let message: SharedString = if saved {
         "Saved to Watch Later".into()
     } else {

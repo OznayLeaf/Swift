@@ -3,8 +3,8 @@
 //! Everything heavy happens off the UI thread: the bytes are fetched (or read
 //! from the disk cache), decoded and downscaled to the display size, and only
 //! the finished RGBA buffer crosses back to the event loop, which turns it into
-//! a `slint::Image`. No decoded pixels are cached in Rust — the Slint models own
-//! the images once they exist, so a second cache would only double memory.
+//! a `slint::Image`. A small map of decoded buffers keeps a page instant when it
+//! is opened again; the Slint models share those buffers rather than copying.
 
 use std::collections::HashMap;
 use std::path::PathBuf;
@@ -21,6 +21,9 @@ const MEMORY_ENTRIES: usize = 48;
 /// Decodes in flight at once. Higher just queues on the CPU and makes the grid
 /// arrive in clumps; this keeps it arriving continuously.
 const MAX_IN_FLIGHT: usize = 6;
+/// Cached image files kept on disk. Browsing every page of Discover touches a
+/// few hundred posters; this keeps that history and drops what has aged out.
+const CACHE_FILES: usize = 600;
 
 /// One separable box-blur pass over `src`, clamping at the edges.
 fn box_pass(
@@ -72,6 +75,9 @@ pub struct Loader {
     dir: Option<PathBuf>,
     memory: Mutex<HashMap<String, Arc<Decoded>>>,
     permits: Semaphore,
+    /// One gate per URL currently being fetched, so concurrent callers share
+    /// the work instead of each downloading and decoding the same image.
+    inflight: Mutex<HashMap<String, Arc<Semaphore>>>,
 }
 
 /// Decoded, downscaled pixels ready for `slint::Image::from_rgba8`.
@@ -88,12 +94,14 @@ impl Loader {
             if let Err(error) = std::fs::create_dir_all(dir) {
                 log::warn!("could not create the image cache at {}: {error}", dir.display());
             }
+            crate::storage::prune_dir(dir, CACHE_FILES);
         }
         Self {
             http,
             dir,
             memory: Mutex::new(HashMap::new()),
             permits: Semaphore::new(MAX_IN_FLIGHT),
+            inflight: Mutex::new(HashMap::new()),
         }
     }
 
@@ -142,7 +150,9 @@ impl Loader {
         let bytes = response.bytes().await?.to_vec();
 
         if let Some(path) = self.path_for(url) {
-            let temp = path.with_extension("img.tmp");
+            // A temp name no other write shares, so two loads of the same poster
+            // cannot half-overwrite each other's file.
+            let temp = crate::storage::temp_path(&path);
             if tokio::fs::write(&temp, &bytes).await.is_ok() {
                 if let Err(error) = tokio::fs::rename(&temp, &path).await {
                     log::debug!("could not commit {}: {error}", path.display());
@@ -161,12 +171,40 @@ impl Loader {
         if let Some(hit) = self.memory(&key) {
             return Ok(hit);
         }
-        let _permit = self.permits.acquire().await;
-        // Another task may have finished the same image while this one waited.
-        if let Some(hit) = self.memory(&key) {
-            return Ok(hit);
-        }
 
+        // Single flight per URL: Home's shelves and Discover's first page are
+        // ranked from the same pools, so they ask for the same posters at the
+        // same moment. One task fetches and decodes, the rest wait on this
+        // gate and then read the memory cache.
+        let gate = self
+            .inflight
+            .lock()
+            .unwrap_or_else(|poison| poison.into_inner())
+            .entry(key.clone())
+            .or_insert_with(|| Arc::new(Semaphore::new(1)))
+            .clone();
+        let permit = match gate.acquire().await {
+            Ok(permit) => permit,
+            Err(_) => return Err(Error::Io(std::io::Error::other("in-flight gate closed"))),
+        };
+        // Somebody else may have finished this image while we waited.
+        let result = match self.memory(&key) {
+            Some(hit) => Ok(hit),
+            None => self.decode(url, target_width, key.clone()).await,
+        };
+        drop(permit);
+        self.release(&key);
+        result
+    }
+
+    /// Fetches, decodes and remembers one image. The caller holds its gate.
+    async fn decode(
+        &self,
+        url: &str,
+        target_width: u32,
+        key: String,
+    ) -> Result<Arc<Decoded>, Error> {
+        let _permit = self.permits.acquire().await;
         let bytes = self.bytes(url).await?;
         let decoded = tokio::task::spawn_blocking(move || -> Result<Decoded, Error> {
             let image = image::load_from_memory(&bytes)?;
@@ -194,6 +232,20 @@ impl Loader {
         let decoded = Arc::new(decoded);
         self.remember(key, decoded.clone());
         Ok(decoded)
+    }
+
+    /// Drops an in-flight gate once no other task is queued on it. The map and
+    /// this call each hold one reference; anything above that is a waiter.
+    fn release(&self, key: &str) {
+        let mut inflight = self
+            .inflight
+            .lock()
+            .unwrap_or_else(|poison| poison.into_inner());
+        if let Some(gate) = inflight.get(key) {
+            if Arc::strong_count(gate) <= 2 {
+                inflight.remove(key);
+            }
+        }
     }
 }
 

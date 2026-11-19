@@ -18,7 +18,6 @@ export component HomePage inherits Rectangle {
     callback hero-open;
     callback continue-open(int);
     callback open(string, int);
-    callback see-all;
     callback search;
     callback retry;
     callback hero-changed(int);
@@ -177,7 +176,6 @@ export component HomePage inherits Rectangle {
             for row[index] in root.rows : RowView {
                 heading: row.heading;
                 items: row.items;
-                see-all: false;
                 open(card) => { root.open(row.heading, card); }
             }
 

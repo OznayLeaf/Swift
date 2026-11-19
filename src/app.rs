@@ -36,17 +36,16 @@ pub fn start(ui: &MainWindow) {
 
     let weak = ui.as_weak();
     crate::engine::start(weak.clone());
-    crate::engine::start_insets(weak.clone());
+    crate::engine::push_insets();
     crate::preferences::start(ui);
     crate::home::start(ui);
     crate::discover::start(ui);
     crate::detail::start(ui);
     crate::player::start(ui);
-    // Continue Watching and the saved shelf are painted from disk immediately,
-    // before the first network row lands.
+    // Continue Watching is painted from disk immediately, before the first
+    // network row lands; `home::start` has already built the saved shelf.
     crate::continue_watching::start(ui);
     crate::continue_watching::refresh(&ui.as_weak());
-    crate::library::start(ui);
 }
 
 /// Called by `MainActivity` once the window has settled (and on every resume).

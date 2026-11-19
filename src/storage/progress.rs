@@ -5,19 +5,15 @@
 //! the current one finishes. Positions are saved at most every five seconds
 //! while playing, plus on pause, close and backgrounding.
 
-use std::path::PathBuf;
-use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Mutex, OnceLock};
-use std::time::Duration;
+use std::sync::OnceLock;
 
 use serde::{Deserialize, Serialize};
 
-use super::{dir, read_json, unix_now, write_json_atomic};
+use super::list::Store as List;
+use super::unix_now;
 use crate::models::MediaKind;
 
-const VERSION: u32 = 1;
 const FILE_NAME: &str = "progress.json";
-const FLUSH_DELAY: Duration = Duration::from_millis(400);
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Entry {
@@ -55,120 +51,51 @@ impl Entry {
     }
 }
 
-#[derive(Debug, Default, Serialize, Deserialize)]
-struct File {
-    #[serde(default)]
-    version: u32,
-    #[serde(default)]
-    items: Vec<Entry>,
-}
-
 pub struct Store {
-    path: PathBuf,
-    items: Mutex<Vec<Entry>>,
-    dirty: AtomicBool,
-    flush_scheduled: AtomicBool,
+    list: List<Entry>,
 }
 
 impl Store {
-    fn load() -> Self {
-        let path = dir()
-            .map(|dir| dir.join(FILE_NAME))
-            .unwrap_or_else(|| PathBuf::from(FILE_NAME));
-        let items = read_json::<File>(&path)
-            .map(|file| file.items)
-            .unwrap_or_default();
-        log::info!("progress: {} titles to resume", items.len());
-        Self {
-            path,
-            items: Mutex::new(items),
-            dirty: AtomicBool::new(false),
-            flush_scheduled: AtomicBool::new(false),
-        }
-    }
-
     /// Newest first.
     pub fn items(&self) -> Vec<Entry> {
-        let mut items = self.items.lock().map(|i| i.clone()).unwrap_or_default();
+        let mut items = self.list.items();
         items.sort_by_key(|entry| std::cmp::Reverse(entry.updated_at));
         items
     }
 
     pub fn get(&self, id: u64, kind: MediaKind) -> Option<Entry> {
-        self.items
-            .lock()
-            .ok()
-            .and_then(|items| items.iter().find(|e| e.id == id && e.kind == kind).cloned())
+        self.list.find(|entry| entry.id == id && entry.kind == kind)
     }
 
     /// Stores or replaces the entry for a title and moves it to the front.
     pub fn save(&self, entry: Entry) {
-        let Ok(mut items) = self.items.lock() else {
-            return;
-        };
-        items.retain(|item| !(item.id == entry.id && item.kind == entry.kind));
-        let mut entry = entry;
-        entry.updated_at = unix_now();
-        items.insert(0, entry);
-        drop(items);
-        self.dirty.store(true, Ordering::Relaxed);
-        schedule_flush();
+        self.list.update(move |items| {
+            items.retain(|item| !(item.id == entry.id && item.kind == entry.kind));
+            let mut entry = entry;
+            entry.updated_at = unix_now();
+            items.insert(0, entry);
+            ((), true)
+        });
     }
 
     pub fn remove(&self, id: u64, kind: MediaKind) {
-        let Ok(mut items) = self.items.lock() else {
-            return;
-        };
-        let before = items.len();
-        items.retain(|item| !(item.id == id && item.kind == kind));
-        let removed = items.len() != before;
-        drop(items);
-        if removed {
-            self.dirty.store(true, Ordering::Relaxed);
-            schedule_flush();
-        }
+        self.list.update(|items| {
+            let before = items.len();
+            items.retain(|item| !(item.id == id && item.kind == kind));
+            let removed = items.len() != before;
+            ((), removed)
+        });
     }
-
-    fn flush(&self) {
-        let Ok(items) = self.items.lock() else { return };
-        let file = File {
-            version: VERSION,
-            items: items.clone(),
-        };
-        drop(items);
-        self.dirty.store(false, Ordering::Relaxed);
-        if let Err(error) = write_json_atomic(&self.path, &file) {
-            log::error!("could not write {}: {error}", self.path.display());
-        }
-    }
-
-    pub fn flush_now(&self) {
-        self.flush();
-    }
-}
-
-fn schedule_flush() {
-    let store = store();
-    if store.flush_scheduled.swap(true, Ordering::SeqCst) {
-        return;
-    }
-    crate::app::runtime().spawn(async move {
-        loop {
-            tokio::time::sleep(FLUSH_DELAY).await;
-            if !store.dirty.load(Ordering::Relaxed) {
-                break;
-            }
-            store.flush();
-        }
-        store.flush_scheduled.store(false, Ordering::SeqCst);
-        if store.dirty.load(Ordering::Relaxed) {
-            schedule_flush();
-        }
-    });
 }
 
 static STORE: OnceLock<Store> = OnceLock::new();
 
 pub fn store() -> &'static Store {
-    STORE.get_or_init(Store::load)
+    STORE.get_or_init(|| {
+        let store = Store {
+            list: List::load(FILE_NAME),
+        };
+        log::info!("progress: {} titles to resume", store.list.items().len());
+        store
+    })
 }

@@ -51,15 +51,6 @@ pub fn severity_of(text: &str) -> Option<u8> {
     }
 }
 
-pub fn label(severity: u8) -> &'static str {
-    match severity {
-        NONE => "none",
-        MILD => "mild",
-        MODERATE => "moderate",
-        _ => "severe",
-    }
-}
-
 #[derive(Debug, Default, Serialize, Deserialize)]
 struct File {
     #[serde(default)]
@@ -100,11 +91,21 @@ fn remember(found: &HashMap<String, u8>) {
     if found.is_empty() {
         return;
     }
-    let snapshot = {
+    let (snapshot, changed) = {
         let mut levels = levels().lock().unwrap_or_else(|poison| poison.into_inner());
-        levels.extend(found.iter().map(|(id, level)| (id.clone(), *level)));
-        levels.clone()
+        let mut changed = false;
+        for (id, level) in found {
+            if levels.get(id) != Some(level) {
+                levels.insert(id.clone(), *level);
+                changed = true;
+            }
+        }
+        (levels.clone(), changed)
     };
+    // A lookup that only repeats what is already cached rewrites nothing.
+    if !changed {
+        return;
+    }
     if let Some(path) = path() {
         let file = File {
             version: VERSION,

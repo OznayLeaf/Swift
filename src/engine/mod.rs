@@ -15,9 +15,7 @@ use std::sync::OnceLock;
 use std::time::Duration;
 
 use slint::ComponentHandle;
-use tokio::sync::watch;
 
-use crate::models::ResolvedMedia;
 use crate::tmdb::DEFAULT_TMDB_V3_KEY;
 use crate::{MainWindow, Theme};
 
@@ -27,13 +25,6 @@ use jni::sys::{jfloat, jstring, JNIEnv as RawEnv};
 /// How long the UI waits for the engine before reporting failure.
 const READY_TIMEOUT: Duration = Duration::from_secs(20);
 const POLL_INTERVAL: Duration = Duration::from_millis(300);
-
-#[derive(Debug, Clone)]
-pub enum EngineState {
-    Starting,
-    Ready { port: u16 },
-    Failed(String),
-}
 
 #[derive(Debug)]
 pub struct LaunchConfig {
@@ -150,6 +141,7 @@ pub extern "system" fn Java_cc_swift_MainActivity_nativeSetInsets(
     INSET_BOTTOM.store(bottom.to_bits(), Ordering::Relaxed);
     INSET_LEFT.store(left.to_bits(), Ordering::Relaxed);
     INSET_RIGHT.store(right.to_bits(), Ordering::Relaxed);
+    push_insets();
 }
 
 fn current_insets() -> (f32, f32, f32, f32) {
@@ -159,19 +151,6 @@ fn current_insets() -> (f32, f32, f32, f32) {
         f32::from_bits(INSET_LEFT.load(Ordering::Relaxed)),
         f32::from_bits(INSET_RIGHT.load(Ordering::Relaxed)),
     )
-}
-
-#[derive(Debug, Clone)]
-pub struct Engine {
-    pub port: u16,
-    pub token: String,
-    pub state: watch::Receiver<EngineState>,
-}
-
-impl Engine {
-    pub fn base_url(&self) -> String {
-        format!("http://127.0.0.1:{}", self.port)
-    }
 }
 
 fn set_status(ui: &slint::Weak<MainWindow>, status: &str, detail: &str) {
@@ -184,20 +163,11 @@ fn set_status(ui: &slint::Weak<MainWindow>, status: &str, detail: &str) {
 }
 
 /// Watches the engine until it is ready, then proves it can resolve a stream.
-/// Returns the handle for later phases.
-pub fn start(ui: slint::Weak<MainWindow>) -> Engine {
+pub fn start(ui: slint::Weak<MainWindow>) {
     let config = launch_config();
     let port = config.port;
     let token = config.token.clone();
-    let (tx, rx) = watch::channel(EngineState::Starting);
-
-    let engine = Engine {
-        port,
-        token: token.clone(),
-        state: rx,
-    };
-
-    let base = engine.base_url();
+    let base = format!("http://127.0.0.1:{port}");
     let ui_for_task = ui.clone();
 
     crate::app::runtime().spawn(async move {
@@ -208,8 +178,7 @@ pub fn start(ui: slint::Weak<MainWindow>) -> Engine {
             .build()
         {
             Ok(client) => client,
-            Err(error) => {
-                let _ = tx.send(EngineState::Failed(error.to_string()));
+            Err(_) => {
                 set_status(&ui_for_task, "Failed", "HTTP client error");
                 return;
             }
@@ -234,7 +203,6 @@ pub fn start(ui: slint::Weak<MainWindow>) -> Engine {
                         .unwrap_or("?")
                         .to_string();
                     log::info!("engine ready on {base} with {providers} providers");
-                    let _ = tx.send(EngineState::Ready { port });
                     set_status(&ui_for_task, "Ready", &format!("{providers} providers"));
                     // No startup scrape: Phase 1 proved the engine, and a
                     // probe would spend a provider's budget while the user is
@@ -249,7 +217,6 @@ pub fn start(ui: slint::Weak<MainWindow>) -> Engine {
             if std::time::Instant::now() >= deadline {
                 let message = format!("engine did not become ready within {READY_TIMEOUT:?}");
                 log::error!("{message}");
-                let _ = tx.send(EngineState::Failed(message));
                 set_status(&ui_for_task, "Failed", "did not start");
                 return;
             }
@@ -257,30 +224,22 @@ pub fn start(ui: slint::Weak<MainWindow>) -> Engine {
             tokio::time::sleep(POLL_INTERVAL).await;
         }
     });
-
-    engine
 }
 
-/// Pushes Android window insets into Slint so edge-to-edge content stays clear
-/// of the status bar, gesture bar and cutouts (§11).
-pub fn start_insets(ui: slint::Weak<MainWindow>) {
-    std::thread::spawn(move || {
-        let mut last = (f32::NAN, f32::NAN, f32::NAN, f32::NAN);
-        loop {
-            let insets = current_insets();
-            if insets != last {
-                last = insets;
-                log::info!("safe-area insets: top={} bottom={}", insets.0, insets.1);
-                let (top, bottom, left, right) = insets;
-                let _ = ui.upgrade_in_event_loop(move |ui| {
-                    let theme = ui.global::<Theme>();
-                    theme.set_safe_top(top);
-                    theme.set_safe_bottom(bottom);
-                    theme.set_safe_left(left);
-                    theme.set_safe_right(right);
-                });
-            }
-            std::thread::sleep(Duration::from_millis(300));
-        }
+/// Mirrors the latest window insets into Slint's safe-area tokens, so
+/// edge-to-edge content stays clear of the status bar, gesture bar and cutouts
+/// (§11). The activity pushes on every change and on resume, which is the only
+/// source these values have; the app pushes once at startup for insets that
+/// arrived before the window existed.
+pub fn push_insets() {
+    let Some(ui) = crate::app::ui() else { return };
+    let (top, bottom, left, right) = current_insets();
+    log::debug!("safe-area insets: top={top} bottom={bottom}");
+    let _ = ui.upgrade_in_event_loop(move |ui| {
+        let theme = ui.global::<Theme>();
+        theme.set_safe_top(top);
+        theme.set_safe_bottom(bottom);
+        theme.set_safe_left(left);
+        theme.set_safe_right(right);
     });
 }

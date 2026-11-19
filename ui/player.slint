@@ -1,5 +1,6 @@
 import { Theme } from "theme.slint";
 import { Spinner } from "components/icons.slint";
+import { PickerRow } from "components/picker_row.slint";
 
 // A round transport button, matching the circles on the detail screen.
 component RoundButton inherits Rectangle {
@@ -97,7 +98,6 @@ export component PlayerPage inherits Rectangle {
     in property <bool> buffering: false;
     in-out property <bool> controls: true;
     in property <float> progress: 0;
-    in property <float> duration: 0;
     in property <string> time-label: "";
     in property <bool> locked: false;
     // Picture size: 0 = fit (contain), 1 = crop (cover), 2 = stretch.
@@ -509,85 +509,31 @@ export component PlayerPage inherits Rectangle {
 
             if root.sheet-menu == 1 : VerticalLayout {
                 spacing: 2px;
-                for label[index] in root.subtitle-labels : Rectangle {
-                    width: 100%;
-                    height: 44px;
-                    border-radius: 12px;
-                    background: root.subtitle == index ? #FFFFFF14 : transparent;
-
-                    Text {
-                        x: Theme.space-3;
-                        text: label;
-                        color: root.subtitle == index ? Theme.accent : Theme.text-primary;
-                        font-size: Theme.font-caption;
-                        font-weight: root.subtitle == index ? Theme.weight-semibold : Theme.weight-regular;
-                        vertical-alignment: center;
-                        width: parent.width - Theme.space-4;
-                        height: 100%;
-                        overflow: elide;
-                    }
-
-                    TouchArea {
-                        width: 100%;
-                        height: 100%;
-                        clicked => { root.pick-subtitle(index); }
-                    }
+                for option[index] in root.subtitle-labels : PickerRow {
+                    label: option;
+                    selected: root.subtitle == index;
+                    selected-background: #FFFFFF14;
+                    clicked => { root.pick-subtitle(index); }
                 }
             }
 
             if root.sheet-menu == 2 : VerticalLayout {
                 spacing: 2px;
-                for label[index] in root.quality-labels : Rectangle {
-                    width: 100%;
-                    height: 44px;
-                    border-radius: 12px;
-                    background: root.quality == index ? #FFFFFF14 : transparent;
-
-                    Text {
-                        x: Theme.space-3;
-                        text: label;
-                        color: root.quality == index ? Theme.accent : Theme.text-primary;
-                        font-size: Theme.font-caption;
-                        font-weight: root.quality == index ? Theme.weight-semibold : Theme.weight-regular;
-                        vertical-alignment: center;
-                        width: parent.width - Theme.space-4;
-                        height: 100%;
-                        overflow: elide;
-                    }
-
-                    TouchArea {
-                        width: 100%;
-                        height: 100%;
-                        clicked => { root.pick-quality(index); }
-                    }
+                for option[index] in root.quality-labels : PickerRow {
+                    label: option;
+                    selected: root.quality == index;
+                    selected-background: #FFFFFF14;
+                    clicked => { root.pick-quality(index); }
                 }
             }
 
             if root.sheet-menu == 3 : VerticalLayout {
                 spacing: 2px;
-                for label[index] in root.audio-labels : Rectangle {
-                    width: 100%;
-                    height: 44px;
-                    border-radius: 12px;
-                    background: root.audio == index ? #FFFFFF14 : transparent;
-
-                    Text {
-                        x: Theme.space-3;
-                        text: label;
-                        color: root.audio == index ? Theme.accent : Theme.text-primary;
-                        font-size: Theme.font-caption;
-                        font-weight: root.audio == index ? Theme.weight-semibold : Theme.weight-regular;
-                        vertical-alignment: center;
-                        width: parent.width - Theme.space-4;
-                        height: 100%;
-                        overflow: elide;
-                    }
-
-                    TouchArea {
-                        width: 100%;
-                        height: 100%;
-                        clicked => { root.pick-audio(index); }
-                    }
+                for option[index] in root.audio-labels : PickerRow {
+                    label: option;
+                    selected: root.audio == index;
+                    selected-background: #FFFFFF14;
+                    clicked => { root.pick-audio(index); }
                 }
             }
         }

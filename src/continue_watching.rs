@@ -50,7 +50,6 @@ pub fn refresh(ui: &Weak<MainWindow>) {
     );
 
     let entries_for_ui = entries.clone();
-    let ui_for_ui = ui.clone();
     let _ = ui.upgrade_in_event_loop(move |ui| {
         if let Ok(mut stored) = rows().lock() {
             *stored = entries_for_ui.clone();
@@ -92,17 +91,9 @@ pub fn refresh(ui: &Weak<MainWindow>) {
                 let _ = weak.upgrade_in_event_loop(move |ui| {
                     let image = decoded.to_slint_image();
                     let row = ui.get_home_continue();
-                    let Some(items) = row.items.as_any().downcast_ref::<VecModel<Poster>>() else {
-                        return;
-                    };
-                    for index in 0..items.row_count() {
-                        if let Some(mut poster) = items.row_data(index) {
-                            if poster.id == id {
-                                poster.poster = image.clone();
-                                items.set_row_data(index, poster);
-                            }
-                        }
-                    }
+                    crate::cards::edit_cards(&row.items, id, None, |poster| {
+                        poster.poster = image.clone();
+                    });
                 });
             });
         }

@@ -1,18 +1,13 @@
 import { Theme } from "../theme.slint";
 import { Poster } from "../data.slint";
 import { ShelfCard } from "poster_card.slint";
-import { LineIcon } from "icons.slint";
 
-// A horizontal shelf: heading, an optional "See All", then a flickable strip of
-// poster cards. The strip keeps a page-wide content width so it can scroll past
-// both edges.
+// A horizontal shelf: a heading, then a flickable strip of poster cards. The
+// strip keeps a page-wide content width so it can scroll past both edges.
 export component RowView inherits VerticalLayout {
     in property <string> heading;
     in property <[Poster]> items;
-    // Hides the "See All" on shelves that have nowhere to go.
-    in property <bool> see-all: false;
     callback open(int);
-    callback see-all-clicked;
 
     spacing: Theme.space-3;
 
@@ -31,29 +26,6 @@ export component RowView inherits VerticalLayout {
             overflow: elide;
         }
 
-        if root.see-all : HorizontalLayout {
-            spacing: 2px;
-            alignment: center;
-            height: 24px;
-
-            Text {
-                text: "See All";
-                color: Theme.text-secondary;
-                font-size: Theme.font-caption;
-                vertical-alignment: center;
-            }
-
-            LineIcon {
-                glyph: "M9 5 L16 12 L9 19";
-                size: 14px;
-                weight: 2px;
-                y: (parent.height - self.height) / 2;
-            }
-
-            TouchArea {
-                clicked => { root.see-all-clicked(); }
-            }
-        }
     }
 
     flick := Flickable {

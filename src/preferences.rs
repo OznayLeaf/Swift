@@ -2,7 +2,7 @@
 //! two things that change other pages (the mature filter and the animation
 //! switch) to the places that use them.
 
-use slint::{ComponentHandle, ModelRc, SharedString, VecModel, Weak};
+use slint::{ComponentHandle, ModelRc, SharedString, VecModel};
 
 use crate::storage::settings;
 use crate::MainWindow;
@@ -94,16 +94,4 @@ fn labels(options: &[(String, String)]) -> ModelRc<SharedString> {
             .map(|(_, name)| SharedString::from(name.as_str()))
             .collect::<Vec<_>>(),
     ))
-}
-
-/// Keeps the engine line on the Settings page current; the engine owns the
-/// values, this only forwards them.
-pub fn engine_status(ui: &Weak<MainWindow>, status: &str, detail: &str) {
-    let status: SharedString = status.into();
-    let detail: SharedString = detail.into();
-    let ui = ui.clone();
-    let _ = ui.upgrade_in_event_loop(move |ui| {
-        ui.set_engine_status(status);
-        ui.set_engine_detail(detail);
-    });
 }

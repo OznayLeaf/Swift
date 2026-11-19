@@ -543,11 +543,12 @@ async fn fetch(
             }
         }
         if !(pools[0].is_empty() && pools[1].is_empty()) {
-            let [mut us, mut uk] = pools;
-            if request.mature {
-                us = crate::mature::filter(client.clone(), us).await;
-                uk = crate::mature::filter(client.clone(), uk).await;
-            }
+            let [us, uk] = pools;
+            let (us, uk) = if request.mature {
+                crate::mature::filter_pair(client.clone(), us, uk).await
+            } else {
+                (us, uk)
+            };
             let pages = total.max(1);
             return Ok((crate::recommend::rank_home(us, uk, PAGE_ITEMS), pages));
         }
@@ -649,27 +650,12 @@ async fn fetch(
 pub fn refresh_marks(ui: &Weak<MainWindow>) {
     let ui = ui.clone();
     let _ = ui.upgrade_in_event_loop(|ui| {
-        let store = crate::storage::watched::store();
         let rows = ui.get_discover_rows();
         for index in 0..rows.row_count() {
             let Some(cells) = rows.row_data(index) else {
                 continue;
             };
-            let Some(model) = cells.as_any().downcast_ref::<VecModel<Poster>>() else {
-                continue;
-            };
-            for column in 0..model.row_count() {
-                if let Some(mut poster) = model.row_data(column) {
-                    let watched = store.has_title(
-                        poster.id.max(0) as u64,
-                        MediaKind::from_code(poster.kind),
-                    );
-                    if poster.watched != watched {
-                        poster.watched = watched;
-                        model.set_row_data(column, poster);
-                    }
-                }
-            }
+            crate::cards::sync_watched(&cells);
         }
     });
 }
@@ -685,10 +671,7 @@ fn discover_params(
         MediaKind::Tv => ("first_air_date.desc", "first_air_date_year"),
     };
     match filters.sort {
-        1 => {
-            params.push(("sort_by".into(), "vote_average.desc".into()));
-            params.push(("vote_count.gte".into(), "300".into()));
-        }
+        1 => params.push(("sort_by".into(), "vote_average.desc".into())),
         2 => params.push(("sort_by".into(), newest.into())),
         _ => params.push(("sort_by".into(), "popularity.desc".into())),
     }
@@ -697,8 +680,13 @@ fn discover_params(
     // never lower it (D69).
     let floor = filters.min_rating().max(crate::recommend::MIN_RATING);
     params.push(("vote_average.gte".into(), format!("{floor:.1}")));
-    // A 7.0 from five votes is noise, so the pool needs a real audience.
-    params.push(("vote_count.gte".into(), "150".into()));
+    // A 7.0 from five votes is noise, so the pool needs a real audience. This
+    // is the one vote floor for every sort, including "Top rated", where TMDb
+    // would otherwise let a handful of votes top the list.
+    params.push((
+        "vote_count.gte".into(),
+        crate::home::MIN_VOTES.to_string(),
+    ));
 
     // Nothing unreleased. TMDb's popularity lists happily lead with films that
     // open next year, so the ceiling goes on every query that does not already
@@ -781,19 +769,9 @@ fn load_posters(ui: Weak<MainWindow>, titles: Vec<Title>) {
                 let rows = ui.get_discover_rows();
                 for row in 0..rows.row_count() {
                     let Some(cells) = rows.row_data(row) else { continue };
-                    let Some(model) = cells.as_any().downcast_ref::<VecModel<Poster>>() else {
-                        continue;
-                    };
-                    for col in 0..model.row_count() {
-                        if let Some(mut poster) = model.row_data(col) {
-                            // Ids are only unique per kind: a movie and a show
-                            // that share a number must not swap artwork.
-                            if poster.id == id && poster.kind == kind {
-                                poster.poster = image.clone();
-                                model.set_row_data(col, poster);
-                            }
-                        }
-                    }
+                    crate::cards::edit_cards(&cells, id, Some(kind), |poster| {
+                        poster.poster = image.clone();
+                    });
                 }
             });
         });

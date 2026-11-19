@@ -78,11 +78,20 @@ val ndkDir: String = android.ndkDirectory.absolutePath
 // Gradle project is not directly inside the Cargo workspace).
 val cargoRoot: File = rootProject.projectDir.parentFile
 
-val cargoNdkBuild = tasks.register<Exec>("cargoNdkBuild") {
-    group = "rust"
-    description = "Builds the Swift Rust cdylib for the packaged ABIs via cargo-ndk"
-    workingDir = cargoRoot
+/// The SDK locations cargo-ndk and Slint's Android build script need; passing
+/// them explicitly avoids every task re-discovering the SDK.
+fun Exec.applyAndroidEnv() {
+    environment("ANDROID_HOME", sdkDir)
+    environment("ANDROID_SDK_ROOT", sdkDir)
+    environment("ANDROID_JAR", File(sdkDir, "platforms/android-36/android.jar").absolutePath)
+    environment("ANDROID_BUILD_TOOLS_VERSION", "36.1.0")
+    environment("ANDROID_NDK_HOME", ndkDir)
+    environment("ANDROID_NDK_ROOT", ndkDir)
+}
 
+/// The cargo-ndk command line for the packaged ABIs, dropping each .so straight
+/// into the APK's jniLibs directory.
+fun cargoNdkReleaseArgs(): List<String> {
     val args = mutableListOf("cargo", "ndk")
     rustAbis.forEach { abi ->
         args.add("-t")
@@ -92,16 +101,15 @@ val cargoNdkBuild = tasks.register<Exec>("cargoNdkBuild") {
     args.add(File(projectDir, "src/main/jniLibs").absolutePath)
     args.add("build")
     args.add("--release")
-    commandLine(args)
+    return args
+}
 
-    // Slint's android backend build script (android-build crate) needs to locate
-    // android.jar and d8; passing them explicitly avoids SDK auto-discovery.
-    environment("ANDROID_HOME", sdkDir)
-    environment("ANDROID_SDK_ROOT", sdkDir)
-    environment("ANDROID_JAR", File(sdkDir, "platforms/android-36/android.jar").absolutePath)
-    environment("ANDROID_BUILD_TOOLS_VERSION", "36.1.0")
-    environment("ANDROID_NDK_HOME", ndkDir)
-    environment("ANDROID_NDK_ROOT", ndkDir)
+val cargoNdkBuild = tasks.register<Exec>("cargoNdkBuild") {
+    group = "rust"
+    description = "Builds the Swift Rust cdylib for the packaged ABIs via cargo-ndk"
+    workingDir = cargoRoot
+    commandLine(cargoNdkReleaseArgs())
+    applyAndroidEnv()
 
     inputs.dir(File(cargoRoot, "src"))
     inputs.dir(File(cargoRoot, "ui"))
@@ -147,24 +155,8 @@ val cargoNdkEngineHost = tasks.register<Exec>("cargoNdkBuildEngineHost") {
     group = "rust"
     description = "Builds the engine-host cdylib that starts Node"
     workingDir = File(cargoRoot, "engine-host")
-
-    val args = mutableListOf("cargo", "ndk")
-    rustAbis.forEach { abi ->
-        args.add("-t")
-        args.add(abi)
-    }
-    args.add("-o")
-    args.add(File(projectDir, "src/main/jniLibs").absolutePath)
-    args.add("build")
-    args.add("--release")
-    commandLine(args)
-
-    environment("ANDROID_HOME", sdkDir)
-    environment("ANDROID_SDK_ROOT", sdkDir)
-    environment("ANDROID_JAR", File(sdkDir, "platforms/android-36/android.jar").absolutePath)
-    environment("ANDROID_BUILD_TOOLS_VERSION", "36.1.0")
-    environment("ANDROID_NDK_HOME", ndkDir)
-    environment("ANDROID_NDK_ROOT", ndkDir)
+    commandLine(cargoNdkReleaseArgs())
+    applyAndroidEnv()
 
     dependsOn(fetchNodeRuntime)
     inputs.dir(File(cargoRoot, "engine-host/src"))
@@ -179,7 +171,13 @@ val syncNodeRuntime = tasks.register<Copy>("syncNodeRuntime") {
     description = "Copies libnode.so into jniLibs for each packaged ABI"
     dependsOn(fetchNodeRuntime)
     // libnode.so links libc++_shared.so, which nodejs-mobile does not ship.
-    val sysroot = File(ndkDir, "toolchains/llvm/prebuilt/windows-x86_64/sysroot/usr/lib")
+    // The NDK's prebuilt directory is named after the build host, not the ABI.
+    val hostTag = when {
+        System.getProperty("os.name").startsWith("Windows", ignoreCase = true) -> "windows-x86_64"
+        System.getProperty("os.name").startsWith("Mac", ignoreCase = true) -> "darwin-x86_64"
+        else -> "linux-x86_64"
+    }
+    val sysroot = File(ndkDir, "toolchains/llvm/prebuilt/$hostTag/sysroot/usr/lib")
     val cxxTriple = mapOf(
         "x86_64" to "x86_64-linux-android",
         "arm64-v8a" to "aarch64-linux-android",

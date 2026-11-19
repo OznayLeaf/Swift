@@ -164,6 +164,9 @@ const EVENT_BUFFERING: i32 = 2;
 const EVENT_PLAYING: i32 = 3;
 const EVENT_ENDED: i32 = 4;
 const EVENT_ERROR: i32 = 5;
+/// The bridge reports the video's pixel size; the app drives picture size from
+/// `aspect`, so nothing consumes it.
+const EVENT_VIDEO_SIZE: i32 = 6;
 const EVENT_TRACKS: i32 = 7;
 const EVENT_CUES: i32 = 8;
 const EVENT_AUDIO: i32 = 9;
@@ -249,10 +252,6 @@ pub fn start(ui: &MainWindow) {
     ui.on_player_skip({
         let weak = weak.clone();
         move |delta| skip(&weak, delta)
-    });
-    ui.on_player_retry({
-        let weak = weak.clone();
-        move || retry(&weak)
     });
     ui.on_player_toggle_lock({
         let weak = weak.clone();
@@ -349,7 +348,6 @@ pub fn open_target(ui: &Weak<MainWindow>, target: Target, start_ms: u64) {
         ui.set_player_controls(true);
         ui.set_player_menu(0);
         ui.set_player_progress(0.0);
-        ui.set_player_duration(0.0);
         ui.set_player_time_label(if resume > 0 {
             format!("Resuming at {}", clock(resume)).into()
         } else {
@@ -710,7 +708,6 @@ fn refresh_rows() {
 fn set_progress(ui: &MainWindow, position_ms: u64, duration_ms: u64) {
     let duration = duration_ms as f32 / 1000.0;
     let position = position_ms as f32 / 1000.0;
-    ui.set_player_duration(duration);
     ui.set_player_progress(if duration > 0.0 {
         (position / duration).clamp(0.0, 1.0)
     } else {
@@ -841,6 +838,7 @@ fn handle_event(ui: &MainWindow, kind: i32, a: u64, b: u64, message: String) {
             // the only region the video surface does not cover (D34).
             ui.set_player_caption(message.as_str().into());
         }
+        EVENT_VIDEO_SIZE => {}
         _ => {}
     }
 }
@@ -1072,14 +1070,6 @@ fn play_next(ui: &Weak<MainWindow>) {
         next.episode.unwrap_or(0)
     );
     open_target(ui, *next, 0);
-}
-
-fn retry(ui: &Weak<MainWindow>) {
-    *SESSION.lock().unwrap_or_else(|p| p.into_inner()) = None;
-    OPEN.store(false, Ordering::Relaxed);
-    OPEN_EPOCH.fetch_add(1, Ordering::Relaxed);
-    bridge::set_landscape(false);
-    let _ = ui.upgrade_in_event_loop(|ui| ui.set_player_open(false));
 }
 
 /// Bumped on every controls change, so a stale auto-hide task does nothing.
