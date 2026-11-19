@@ -92,6 +92,8 @@ export component PlayerPage inherits Rectangle {
     in property <float> duration: 0;
     in property <string> time-label: "";
     in property <bool> locked: false;
+    // Picture size: 0 = fit (contain), 1 = crop (cover), 2 = stretch.
+    in property <int> aspect: 0;
     in property <bool> has-next: false;
     in property <string> caption: "";
     // 0 = no menu, 1 = subtitles, 2 = quality, 3 = audio.
@@ -111,6 +113,7 @@ export component PlayerPage inherits Rectangle {
     callback skip(int);
     callback toggle-controls;
     callback toggle-lock;
+    callback cycle-aspect;
     callback open-menu(int);
     callback pick-subtitle(int);
     callback pick-quality(int);
@@ -242,13 +245,29 @@ export component PlayerPage inherits Rectangle {
         }
 
         RoundButton {
-            x: root.width - Theme.safe-right - Theme.space-4 - 36px;
+            x: root.width - Theme.safe-right - Theme.space-4 - 36px - 44px;
             y: root.compact ? 45px : 24px;
             box: 36px;
             glyph: 16px;
             active: root.locked;
             commands: "M8 11 V8 a4 4 0 0 1 8 0 v3 M6 11 h12 v9 h-12 Z";
             clicked => { root.toggle-lock(); }
+        }
+
+        // Picture size, right of the lock: fit → crop → stretch → fit. The
+        // glyph is the mode, so the button says what it is about to do.
+        RoundButton {
+            x: root.width - Theme.safe-right - Theme.space-4 - 36px;
+            y: root.compact ? 45px : 24px;
+            box: 36px;
+            glyph: 16px;
+            active: root.aspect != 0;
+            commands: root.aspect == 0
+                ? "M3 5 h18 v14 h-18 Z M5 9 h14 v6 h-14 Z"
+                : root.aspect == 1
+                ? "M8 3 h8 M8 21 h8 M3 8 v8 M21 8 v8 M8 3 L3 8 M16 3 L21 8 M3 16 L8 21 M21 16 L16 21"
+                : "M4 12 h16 M4 12 l4 -4 M4 12 l4 4 M20 12 l-4 -4 M20 12 l-4 4";
+            clicked => { root.cycle-aspect(); }
         }
 
         // Seek bar. In landscape it sits above the transport and clears the

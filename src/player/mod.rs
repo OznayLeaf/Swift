@@ -258,6 +258,10 @@ pub fn start(ui: &MainWindow) {
         let weak = weak.clone();
         move || toggle_lock(&weak)
     });
+    ui.on_player_cycle_aspect({
+        let weak = weak.clone();
+        move || cycle_aspect(&weak)
+    });
     ui.on_player_toggle_controls({
         let weak = weak.clone();
         move || toggle_controls(&weak)
@@ -356,6 +360,7 @@ pub fn open_target(ui: &Weak<MainWindow>, target: Target, start_ms: u64) {
         ui.set_player_subtitle_labels(ModelRc::new(VecModel::from(Vec::<SharedString>::new())));
         ui.set_player_subtitle_label("Subtitles".into());
         ui.set_player_subtitle(0);
+        ui.set_player_aspect(0);
         ui.set_player_quality_labels(ModelRc::new(VecModel::from(vec![
             SharedString::from("Auto"),
         ])));
@@ -368,6 +373,8 @@ pub fn open_target(ui: &Weak<MainWindow>, target: Target, start_ms: u64) {
         .unwrap_or_else(|p| p.into_inner())
         .clear();
     bridge::set_controls_visible(true);
+    // Every title opens fitted: centred and scaled until one edge touches.
+    bridge::set_aspect_mode(0);
 
     let weak = ui.clone();
     crate::app::runtime().spawn(async move {
@@ -1126,6 +1133,27 @@ fn toggle_lock(ui: &Weak<MainWindow>) {
     let next = !locked;
     bridge::set_orientation_locked(next);
     let _ = ui.upgrade_in_event_loop(move |ui| ui.set_player_locked(next));
+}
+
+/// Fit → crop → stretch → fit. Kotlin owns the surface rectangle; Rust only
+/// decides which of the three it should be, and mirrors it for the glyph.
+fn cycle_aspect(ui: &Weak<MainWindow>) {
+    let current = UI
+        .get()
+        .and_then(|weak| weak.upgrade())
+        .map(|ui| ui.get_player_aspect())
+        .unwrap_or(0);
+    let next = (current + 1) % 3;
+    bridge::set_aspect_mode(next as u32);
+    log::info!(
+        "picture size {}",
+        match next {
+            1 => "crop",
+            2 => "stretch",
+            _ => "fit",
+        }
+    );
+    let _ = ui.upgrade_in_event_loop(move |ui| ui.set_player_aspect(next));
 }
 
 fn close(ui: &Weak<MainWindow>) {

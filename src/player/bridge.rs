@@ -157,6 +157,11 @@ pub fn set_controls_visible(visible: bool) {
     call("setControlsVisible", "(Z)V", &[JValue::Bool(visible as u8)]);
 }
 
+/// 0 = fit, 1 = crop, 2 = stretch. Kotlin resizes the video surface.
+pub fn set_aspect_mode(mode: u32) {
+    call("setAspectMode", "(I)V", &[JValue::Int(mode as i32)]);
+}
+
 pub fn set_orientation_locked(locked: bool) {
     call("setOrientationLocked", "(Z)V", &[JValue::Bool(locked as u8)]);
 }

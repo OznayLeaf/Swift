@@ -76,7 +76,12 @@ pub fn start(ui: &MainWindow) {
 
 fn set_toast(ui: &Weak<MainWindow>, message: &str) {
     let message: SharedString = message.into();
-    let _ = ui.upgrade_in_event_loop(move |ui| ui.set_detail_toast(message));
+    let _ = ui.upgrade_in_event_loop(move |ui| {
+        // Clear first: Slint runs `changed toast` only when the value differs,
+        // so the same message twice would not restart its three-second life.
+        ui.set_detail_toast(SharedString::new());
+        ui.set_detail_toast(message);
+    });
 }
 
 pub fn open(ui: &Weak<MainWindow>, id: u64, kind: MediaKind) {
@@ -254,14 +259,19 @@ fn load_backdrop(ui: &MainWindow, path: String, as_header: bool) {
     });
 }
 
-fn select_season(ui: &Weak<MainWindow>, index: i32) {
+/// `number` is the season the chip showed, not its position in the row: the
+/// chips are not guaranteed to start at 1 (specials come first), and reading it
+/// as an index opened the season after the one tapped (D61).
+fn select_season(ui: &Weak<MainWindow>, number: i32) {
     let season = STATE.with(|state| {
         let state = state.borrow();
-        state
-            .detail
-            .as_ref()
-            .and_then(|detail| detail.seasons.get(index.max(0) as usize))
-            .map(|season| season.number)
+        state.detail.as_ref().and_then(|detail| {
+            detail
+                .seasons
+                .iter()
+                .find(|season| season.number as i32 == number)
+                .map(|season| season.number)
+        })
     });
     let Some(season) = season else { return };
     STATE.with(|state| state.borrow_mut().season = season);
@@ -454,13 +464,16 @@ fn toggle_saved(ui: &Weak<MainWindow>) {
     let title = detail.to_title();
     let saved = crate::library::toggle(ui, &title);
     STATE.with(|state| state.borrow_mut().saved = saved);
+    let message: SharedString = if saved {
+        "Saved to Watch Later".into()
+    } else {
+        "Removed from Watch Later".into()
+    };
     let _ = ui.upgrade_in_event_loop(move |ui| {
         ui.set_detail_saved(saved);
-        ui.set_detail_toast(if saved {
-            "Saved to Watch Later".into()
-        } else {
-            "Removed from Watch Later".into()
-        });
+        // Same reason as `set_toast`: clear, then set, so the toast restarts.
+        ui.set_detail_toast(SharedString::new());
+        ui.set_detail_toast(message);
     });
 }
 

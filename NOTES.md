@@ -493,6 +493,16 @@ because every page changed shape.
   page was ever requested. It is now `-content-y > content-height - height - 1200px`,
   in both the scroll handler and the 400ms timer, and a page that is on its way
   sets `discover-loading` so the timer waits instead of asking every tick.
+- **D61 — a season chip sends its number, not its index.** The chip bound the callback to
+  `chip.number`, but `select_season` read the argument as a position in `detail.seasons`, so tapping
+  Season 1 asked for element 1 (Season 2) and every chip opened the season after the one tapped. It now
+  finds the season whose number matches, which also keeps working when the row starts at Season 0.
+- **D62 — the save toast dismisses itself, and the picture has three sizes.** The toast is
+  `#FFFFFF80`, and one 16ms clock runs it to 3s, fades it over 260ms and then clears it; Rust clears the
+  property before setting the message so an identical message still restarts the clock. The player's new
+  button right of the lock cycles Fit → Crop → Stretch → Fit: Kotlin sizes the `SurfaceView` rect
+  (`minOf` for contain, `maxOf` for cover, the window for stretch), and every open re-applies Fit, which
+  is centred and never cropped.
 - **D58 — episode rows and season chips are frosted.** The detail page paints each row's own still,
   blurred at 96px in Rust, under a `#0A0A0C99` wash. The season chips are plain translucent black
   pills (`#17171ECC`) with the label centred in the pill, so the chip's rectangle is exactly the hitbox.

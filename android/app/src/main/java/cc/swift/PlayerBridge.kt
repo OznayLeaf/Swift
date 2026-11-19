@@ -81,6 +81,8 @@ object PlayerBridge {
     private var videoHeight = 0
     private var locked = false
     private var controlsVisible = true
+    // 0 = fit (contain), 1 = crop (cover), 2 = stretch.
+    private var aspectMode = 0
 
     // The control bars and the caption strip are Slint overlays drawn on top of
     // the picture, so the surface reserves none of them.
@@ -163,6 +165,14 @@ object PlayerBridge {
             } else {
                 ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED
             }
+        }
+    }
+
+    /** 0 = fit, 1 = crop, 2 = stretch. Recuts the surface; playback is untouched. */
+    fun setAspectMode(mode: Int) {
+        handler.post {
+            aspectMode = mode.coerceIn(0, 2)
+            activity?.let { layoutSurface(it) }
         }
     }
 
@@ -495,12 +505,33 @@ object PlayerBridge {
         val availableWidth = containerWidth
         val availableHeight = (containerHeight - topPx - bottomPx).coerceAtLeast(1)
 
-        val scale = minOf(
-            availableWidth.toFloat() / videoWidth,
-            availableHeight.toFloat() / videoHeight,
-        )
-        val width = (videoWidth * scale).toInt().coerceAtLeast(1)
-        val height = (videoHeight * scale).toInt().coerceAtLeast(1)
+        // Fit is the default: centred, scaled until one edge touches, never
+        // cropped. Crop fills the window and lets the long edge run past it;
+        // stretch fills it and ignores the aspect ratio.
+        val width: Int
+        val height: Int
+        when (aspectMode) {
+            1 -> {
+                val scale = maxOf(
+                    availableWidth.toFloat() / videoWidth,
+                    availableHeight.toFloat() / videoHeight,
+                )
+                width = (videoWidth * scale).toInt().coerceAtLeast(1)
+                height = (videoHeight * scale).toInt().coerceAtLeast(1)
+            }
+            2 -> {
+                width = availableWidth
+                height = availableHeight
+            }
+            else -> {
+                val scale = minOf(
+                    availableWidth.toFloat() / videoWidth,
+                    availableHeight.toFloat() / videoHeight,
+                )
+                width = (videoWidth * scale).toInt().coerceAtLeast(1)
+                height = (videoHeight * scale).toInt().coerceAtLeast(1)
+            }
+        }
         val params = FrameLayout.LayoutParams(
             width,
             height,

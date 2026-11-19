@@ -32,6 +32,40 @@ export component DetailPage inherits Rectangle {
 
     changed start-tab => { root.tab = root.start-tab; }
 
+    // Confirmation toast. It is half see-through and takes itself away after
+    // three seconds, so a save never leaves a label sitting over the page.
+    property <string> toast-shown: "";
+    property <float> toast-age: 0;
+    property <float> toast-alpha: 0;
+
+    // Rust clears the string before setting a new one, so the same message
+    // twice still restarts the clock.
+    changed toast => {
+        if (root.toast != "") {
+            root.toast-shown = root.toast;
+            root.toast-age = 0;
+            root.toast-alpha = 1;
+        }
+    }
+
+    animate toast-alpha { duration: 260ms; easing: ease-out; }
+
+    // One clock drives the whole life: three seconds up, a short fade, gone.
+    Timer {
+        interval: 16ms;
+        running: root.toast-shown != "";
+        triggered => {
+            root.toast-age += 0.016;
+            if root.toast-age > 3 {
+                root.toast-alpha = 0;
+            }
+            if root.toast-age > 3.4 {
+                root.toast-shown = "";
+                root.toast-age = 0;
+            }
+        }
+    }
+
     property <float> enter: 0;
     opacity: root.enter;
     animate enter { duration: Theme.motion-slow; easing: ease-out; }
@@ -581,17 +615,18 @@ export component DetailPage inherits Rectangle {
         }
     }
 
-    // Small confirmation toast, solid, above the content.
-    if root.toast != "" : Rectangle {
+    // Small confirmation toast, 50 % transparent, above the content.
+    if root.toast-shown != "" : Rectangle {
         x: Theme.safe-left + Theme.space-4;
         width: parent.width - Theme.safe-left - Theme.safe-right - Theme.space-4 * 2;
         y: parent.height - Theme.safe-bottom - 80px;
         height: 48px;
         border-radius: Theme.radius-pill;
-        background: #FFFFFF;
+        background: #FFFFFF80;
+        opacity: root.toast-alpha;
 
         Text {
-            text: root.toast;
+            text: root.toast-shown;
             color: #000000;
             font-size: Theme.font-caption;
             font-weight: Theme.weight-semibold;

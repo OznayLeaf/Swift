@@ -133,6 +133,8 @@ export component MainWindow inherits Window {
     in-out property <float> player-duration: 0;
     in-out property <string> player-time-label: "";
     in-out property <bool> player-locked: false;
+    // 0 = fit, 1 = crop, 2 = stretch. Kotlin sizes the video surface from it.
+    in-out property <int> player-aspect: 0;
     in-out property <bool> player-has-next: false;
     in-out property <string> player-caption: "";
     // 0 = no menu, 1 = subtitles, 2 = quality, 3 = audio.
@@ -151,6 +153,7 @@ export component MainWindow inherits Window {
     callback player-skip(int);
     callback player-retry;
     callback player-toggle-lock;
+    callback player-cycle-aspect;
     callback player-toggle-controls;
     callback player-open-menu(int);
     callback player-pick-subtitle(int);
@@ -340,6 +343,7 @@ export component MainWindow inherits Window {
         duration: root.player-duration;
         time-label: root.player-time-label;
         locked: root.player-locked;
+        aspect: root.player-aspect;
         has-next: root.player-has-next;
         caption: root.player-caption;
         menu: root.player-menu;
@@ -357,6 +361,7 @@ export component MainWindow inherits Window {
         skip(delta) => { root.player-skip(delta); }
         toggle-controls => { root.player-toggle-controls(); }
         toggle-lock => { root.player-toggle-lock(); }
+        cycle-aspect => { root.player-cycle-aspect(); }
         open-menu(which) => { root.player-open-menu(which); }
         pick-subtitle(index) => { root.player-pick-subtitle(index); }
         pick-quality(index) => { root.player-pick-quality(index); }
