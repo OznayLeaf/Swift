@@ -487,28 +487,69 @@ async fn fetch(
         return Ok((crate::recommend::rank(filtered, PAGE_ITEMS), total_pages));
     }
 
-    // Nothing chosen at all: TMDb's weekly trending list is a better starting
-    // point than any single discover query, because it is what people are
-    // actually watching this week rather than what happens to be popular on
-    // one axis (D66). Two TMDb pages feed one page on screen, as everywhere
-    // else here.
+    // Nothing chosen at all: a popularity sort in the US and the UK, because
+    // the viewer's demographic is American/British and the old global trending
+    // list leaned heavily on other markets. One TMDb page per region and kind
+    // feeds one page on screen, as everywhere else here.
     let default_view = filters.kind == 0
         && filters.genre == 0
         && filters.year == 0
         && filters.rating == 0
         && filters.sort == 0;
     if default_view {
-        let list = ListRequest {
-            kind: MediaKind::Movie,
-            path: "trending/all/week".to_string(),
-            params: Vec::new(),
-        };
-        let first = request.page.saturating_mul(2).saturating_sub(1).max(1);
+        let today = crate::tmdb::today();
         let mut tasks = tokio::task::JoinSet::new();
-        for page in [first, first + 1] {
-            let client = client.clone();
-            let list = list.clone();
-            tasks.spawn(async move { client.page(&list, page).await });
+        for region in ["US", "GB"] {
+            for kind in [MediaKind::Movie, MediaKind::Tv] {
+                let client = client.clone();
+                let mut params = vec![
+                    ("sort_by".to_string(), "popularity.desc".to_string()),
+                    ("region".to_string(), region.to_string()),
+                ];
+                params.extend(crate::home::certificate_params(kind));
+                params.push((
+                    match kind {
+                        MediaKind::Movie => "primary_release_date.lte",
+                        MediaKind::Tv => "first_air_date.lte",
+                    }
+                    .to_string(),
+                    today.clone(),
+                ));
+                params.push((
+                    "vote_average.gte".to_string(),
+                    format!("{:.1}", crate::recommend::MIN_RATING),
+                ));
+                params.push(("vote_count.gte".to_string(), "150".to_string()));
+                let list = crate::home::discover_request(kind, params);
+                let page = request.page;
+                tasks.spawn(async move { client.page(&list, page).await });
+            }
+        }
+        // The first page also draws on the all-time top rated lists in both
+        // markets, so it is genuinely "best rated" as well as popular.
+        if request.page <= 1 {
+            for region in ["US", "GB"] {
+                for kind in [MediaKind::Movie, MediaKind::Tv] {
+                    let client = client.clone();
+                    let mut params = vec![("region".to_string(), region.to_string())];
+                    params.extend(crate::home::certificate_params(kind));
+                    params.push((
+                        match kind {
+                            MediaKind::Movie => "primary_release_date.lte",
+                            MediaKind::Tv => "first_air_date.lte",
+                        }
+                        .to_string(),
+                        today.clone(),
+                    ));
+                    params.push((
+                        "vote_average.gte".to_string(),
+                        format!("{:.1}", crate::recommend::MIN_RATING),
+                    ));
+                    params.push(("vote_count.gte".to_string(), "150".to_string()));
+                    let list = crate::home::discover_request(kind, params);
+                    tasks.spawn(async move { client.page(&list, 1).await });
+                }
+            }
         }
         let mut merged: Vec<Title> = Vec::new();
         let mut total = 0u32;
@@ -518,8 +559,8 @@ async fn fetch(
                     total = total.max(count);
                     merged.extend(titles);
                 }
-                Ok(Err(error)) => log::warn!("trending failed: {error}"),
-                Err(error) => log::warn!("trending task failed: {error}"),
+                Ok(Err(error)) => log::warn!("discover failed: {error}"),
+                Err(error) => log::warn!("discover task failed: {error}"),
             }
         }
         if !merged.is_empty() {
@@ -528,7 +569,7 @@ async fn fetch(
             } else {
                 merged
             };
-            let pages = total.div_ceil(2).max(1);
+            let pages = total.max(1);
             return Ok((crate::recommend::rank(merged, PAGE_ITEMS), pages));
         }
     }
@@ -614,12 +655,7 @@ async fn fetch(
 
     // Two TMDb pages were consumed for every one shown.
     let total_pages = pages.into_iter().min().unwrap_or(1).div_ceil(2).max(1);
-    // Picking Animation yourself means you want animation, anime included.
-    let allow_anime = filters.genre == 11;
-    Ok((
-        crate::recommend::rank_for(merged, PAGE_ITEMS, allow_anime),
-        total_pages,
-    ))
+    Ok((crate::recommend::rank(merged, PAGE_ITEMS), total_pages))
 }
 
 /// Re-reads the watched store onto the cards on screen, so a finished title
@@ -671,13 +707,12 @@ fn discover_params(
         _ => params.push(("sort_by".into(), "popularity.desc".into())),
     }
 
-    if filters.rating > 0 {
-        params.push((
-            "vote_average.gte".into(),
-            format!("{:.1}", filters.min_rating()),
-        ));
-        params.push(("vote_count.gte".into(), "100".into()));
-    }
+    // Nothing under seven stars, ever: the rating pills can raise the bar but
+    // never lower it (D69).
+    let floor = filters.min_rating().max(crate::recommend::MIN_RATING);
+    params.push(("vote_average.gte".into(), format!("{floor:.1}")));
+    // A 7.0 from five votes is noise, so the pool needs a real audience.
+    params.push(("vote_count.gte".into(), "150".into()));
 
     // Nothing unreleased. TMDb's popularity lists happily lead with films that
     // open next year, so the ceiling goes on every query that does not already

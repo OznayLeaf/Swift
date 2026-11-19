@@ -529,6 +529,15 @@ because every page changed shape.
   frames are exact multiples of their 62px rows, its list is clipped in its own frame and Close sits
   outside the layout and is declared last so rows can never take its taps. The dim backdrop only
   covers the strip above the sheet, so the nav pill stays reachable while it closes.
+- **D70 — recommendations follow the US/UK market.** Trending was global, which leaned on
+  other markets; the default Discover view, the two Home shelves and the hero now sort by
+  popularity with `region=US` and `region=GB`, so what shows up is what people in those
+  markets are actually watching (D70). TMDb's `region` param drives the popularity ordering.
+- **D69 — nothing under seven stars, no anime, ever.** The ranker now drops anything rated
+  under 7.0 and every anime title outright, in browsing, search, shelves and the hero; the
+  TMDb queries carry `vote_average.gte=7.0` and `vote_count.gte=150` so the candidate pool
+  is already clean, and the score weights rating (0.50) and popularity (0.34) over freshness
+  (0.16), so "best rated and most popular" is what a page actually shows.
 - **D68 — the Discover grid packs across page boundaries.** Filtering makes a page come back with an odd
   number of titles almost every time (the log reads `discover page 1: 17 titles`, `page 4: 19 titles`),
   and `append_rows` chunked each page on its own, so every page ended with a half-empty row: the same
@@ -621,6 +630,8 @@ because every page changed shape.
 | Alignment | Discover's title sits on the same baseline as Home's and Settings'; the 46 px search and filter circles line up; Play/Save/Watch Now are all 48 px tall |
 | About | *The Mentalist* About tab reads `Released 23 Sep 2008` instead of repeating `2008 · 8.4` |
 | Grid packing | Scrolling Discover across several page boundaries (`17`, `20`, `19`, `13` title pages) shows a full two-column grid with no repeating blank cell |
+| Quality floor | Discover page 1 (18 titles) and Home shelves all show ratings of 7.0 or higher; a `jujutsu` search returns zero anime titles |
+| Region | Home shelves show US/UK-popular titles (`Doctor Who`, `Project Hail Mary`); Discover default shows `Project Hail Mary`, `Phineas and Ferb` |
 
 ### Known gaps
 

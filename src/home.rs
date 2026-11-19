@@ -293,20 +293,6 @@ fn set_error(ui: &Weak<MainWindow>, message: &str) {
 }
 
 /// The featured slides: popularity-ranked, always capped at PG-13 / TV-14 so
-/// the banner never shows adult material, whatever the mature filter says.
-fn hero_requests() -> Vec<ListRequest> {
-    let today = crate::tmdb::today();
-    let mut requests = Vec::new();
-    for kind in [MediaKind::Movie, MediaKind::Tv] {
-        let mut params = vec![("sort_by".to_string(), "popularity.desc".to_string())];
-        params.extend(certificate_params(kind));
-        // Popularity alone puts next year's blockbusters in the banner.
-        params.push((release_ceiling(kind).to_string(), today.clone()));
-        requests.push(discover_request(kind, params));
-    }
-    requests
-}
-
 /// The TMDb parameter that caps a list at titles already out.
 fn release_ceiling(kind: MediaKind) -> &'static str {
     match kind {
@@ -333,21 +319,47 @@ fn load(ui: Weak<MainWindow>) {
         let ui = ui.clone();
         let loader = loader.clone();
         crate::app::runtime().spawn(async move {
-            let requests = hero_requests();
+            let today = crate::tmdb::today();
             let mut movies: Vec<Title> = Vec::new();
             let mut shows: Vec<Title> = Vec::new();
-            for (index, request) in requests.iter().enumerate() {
-                match client.fetch(request).await {
-                    Ok(titles) => {
-                        if index == 0 {
-                            movies = titles;
-                        } else {
-                            shows = titles;
+            for region in ["US", "GB"] {
+                for (bucket, kind) in [(0u8, MediaKind::Movie), (1u8, MediaKind::Tv)] {
+                    let mut params = vec![
+                        ("sort_by".to_string(), "popularity.desc".to_string()),
+                        ("region".to_string(), region.to_string()),
+                    ];
+                    params.extend(certificate_params(kind));
+                    params.push((
+                        match kind {
+                            MediaKind::Movie => "primary_release_date.lte",
+                            MediaKind::Tv => "first_air_date.lte",
                         }
+                        .to_string(),
+                        today.clone(),
+                    ));
+                    params.push((
+                        "vote_average.gte".to_string(),
+                        format!("{:.1}", crate::recommend::MIN_RATING),
+                    ));
+                    params.push(("vote_count.gte".to_string(), "150".to_string()));
+                    let list = discover_request(kind, params);
+                    match client.fetch(&list).await {
+                        Ok(titles) => {
+                            if bucket == 0 {
+                                movies.extend(titles);
+                            } else {
+                                shows.extend(titles);
+                            }
+                        }
+                        Err(error) => log::warn!("featured row failed: {error}"),
                     }
-                    Err(error) => log::warn!("featured row failed: {error}"),
                 }
             }
+            // Drop duplicates that appear in both markets.
+            let mut seen = std::collections::HashSet::new();
+            movies.retain(|title| seen.insert((title.id, title.kind)));
+            let mut seen = std::collections::HashSet::new();
+            shows.retain(|title| seen.insert((title.id, title.kind)));
             let mut slides: Vec<Title> = Vec::new();
             for index in 0..movies.len().max(shows.len()) {
                 if let Some(title) = movies.get(index) {
@@ -357,9 +369,11 @@ fn load(ui: Weak<MainWindow>) {
                     slides.push(title.clone());
                 }
             }
-            let today = crate::tmdb::today();
             slides.retain(|title| {
-                title.backdrop_path.is_some() && title.is_released(&today)
+                title.backdrop_path.is_some()
+                    && title.is_released(&today)
+                    && title.rating >= crate::recommend::MIN_RATING
+                    && !crate::recommend::is_anime(title)
             });
             slides.truncate(HERO_COUNT);
             if slides.is_empty() {
@@ -423,45 +437,51 @@ fn load(ui: Weak<MainWindow>) {
         });
     }
 
-    // The two suggestion shelves. Weekly trending is fresher than a popularity
-    // sort: it is what people are actually watching this week.
-    let (movies, tv) = (
-        ListRequest {
-            kind: MediaKind::Movie,
-            path: "trending/movie/week".to_string(),
-            params: Vec::new(),
-        },
-        ListRequest {
-            kind: MediaKind::Tv,
-            path: "trending/tv/week".to_string(),
-            params: Vec::new(),
-        },
-    );
-    for (heading, request) in [(MOVIES_HEADING, movies), (TV_HEADING, tv)] {
+    // The two suggestion shelves. Popularity in the US and the UK, not the
+    // global trending list, so the page reflects the viewer's market (D70).
+    for (heading, kind_label) in [(MOVIES_HEADING, "movie"), (TV_HEADING, "tv")] {
         let client = client.clone();
         let loader = loader.clone();
         let ui = ui.clone();
+        let mature = mature;
         crate::app::runtime().spawn(async move {
-            let mut titles = match client.fetch(&request).await {
-                Ok(titles) => titles,
-                Err(error) => {
-                    log::warn!("{heading} failed: {error}");
-                    set_error(&ui, &error.user_message());
-                    return;
-                }
+            let kind = if kind_label == "movie" {
+                MediaKind::Movie
+            } else {
+                MediaKind::Tv
             };
+            let mut tasks = tokio::task::JoinSet::new();
+            for region in ["US", "GB"] {
+                let client = client.clone();
+                let region = region.to_string();
+                let kind = kind;
+                let path = format!("{kind_label}/popular");
+                let mut params = vec![("region".to_string(), region)];
+                params.push((
+                    "vote_average.gte".to_string(),
+                    format!("{:.1}", crate::recommend::MIN_RATING),
+                ));
+                params.push(("vote_count.gte".to_string(), "150".to_string()));
+                let list = ListRequest { kind, path, params };
+                tasks.spawn(async move { client.fetch(&list).await });
+            }
+            let mut titles: Vec<Title> = Vec::new();
+            while let Some(joined) = tasks.join_next().await {
+                match joined {
+                    Ok(Ok(fetched)) => titles.extend(fetched),
+                    Ok(Err(error)) => log::warn!("{heading} failed: {error}"),
+                    Err(error) => log::warn!("{heading} task failed: {error}"),
+                }
+            }
             if mature {
                 titles = crate::mature::filter(client.clone(), titles).await;
             }
-            // Shelves stay mixed and watchable: anime is Discover's problem,
-            // and nothing still in cinemas-free-future belongs here.
             titles = crate::recommend::shelf_titles(titles);
             let titles_for_ui = titles.clone();
             let ui_for_ui = ui.clone();
             let _ = ui.upgrade_in_event_loop(move |ui| {
                 ROWS.with(|rows| {
-                    if let Some(row) =
-                        rows.borrow_mut().iter_mut().find(|row| row.heading == heading)
+                    if let Some(row) = rows.borrow_mut().iter_mut().find(|r| r.heading == heading)
                     {
                         row.fill(titles_for_ui);
                     }
