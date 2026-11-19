@@ -214,7 +214,9 @@ export component SettingsPage inherits Rectangle {
                     VerticalLayout {
                         Rectangle {
                             height: 62px;
-                            background: transparent;
+                            background: audio-row.pressed ? #FFFFFF14 : transparent;
+
+                            animate background { duration: Theme.motion-fast; easing: ease-out; }
 
                             HorizontalLayout {
                                 width: 100%;
@@ -247,7 +249,7 @@ export component SettingsPage inherits Rectangle {
                                 }
                             }
 
-                            TouchArea {
+                            audio-row := TouchArea {
                                 width: 100%;
                                 height: 100%;
                                 clicked => { root.open-picker(1); }
@@ -256,7 +258,9 @@ export component SettingsPage inherits Rectangle {
 
                         Rectangle {
                             height: 62px;
-                            background: transparent;
+                            background: caption-row.pressed ? #FFFFFF14 : transparent;
+
+                            animate background { duration: Theme.motion-fast; easing: ease-out; }
 
                             HorizontalLayout {
                                 width: 100%;
@@ -289,7 +293,7 @@ export component SettingsPage inherits Rectangle {
                                 }
                             }
 
-                            TouchArea {
+                            caption-row := TouchArea {
                                 width: 100%;
                                 height: 100%;
                                 clicked => { root.open-picker(2); }
@@ -530,7 +534,10 @@ export component SettingsPage inherits Rectangle {
                 height: 50px;
                 border-radius: 12px;
                 background: index == (root.picker-kind == 1 ? root.audio : root.caption)
-                    ? Theme.surface : transparent;
+                    ? Theme.surface
+                    : (picker-row.pressed ? #FFFFFF12 : transparent);
+
+                animate background { duration: Theme.motion-fast; easing: ease-out; }
 
                 Text {
                     // Same 16px inset as every settings row, so the labels line
@@ -547,7 +554,7 @@ export component SettingsPage inherits Rectangle {
                     height: 100%;
                 }
 
-                TouchArea {
+                picker-row := TouchArea {
                     width: 100%;
                     height: 100%;
                     clicked => { root.pick(index); }

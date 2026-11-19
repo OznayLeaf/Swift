@@ -15,6 +15,8 @@ export component DetailPage inherits Rectangle {
     in property <string> toast: "";
     // Which section opens first: Episodes for a show, About for a film.
     in property <int> start-tab: 0;
+    // Set by Rust on the way out: the page fades and lifts instead of cutting.
+    in property <bool> closing: false;
 
     callback close;
     callback watch;
@@ -24,6 +26,7 @@ export component DetailPage inherits Rectangle {
 
     // Opaque: this screen covers the tabs, so Home must not show through it.
     background: Theme.bg;
+    clip: true;
 
     // 0 = About, 1 = Episodes (TV only). Seeded from `start-tab`, because the
     // page is built after Rust has already set it: a `changed` handler alone
@@ -66,17 +69,33 @@ export component DetailPage inherits Rectangle {
         }
     }
 
+    // Opening lifts the page into place and closing drops it away again; both
+    // are the same two properties, so the motion is one curve either way.
     property <float> enter: 0;
+    property <length> lift: 14px;
     opacity: root.enter;
     animate enter { duration: Theme.motion-slow; easing: ease-out; }
+    animate lift { duration: Theme.motion-slow; easing: ease-out; }
 
     Timer {
         interval: 16ms;
         running: root.enter < 1;
-        triggered => { root.enter = 1; }
+        triggered => {
+            root.enter = 1;
+            root.lift = 0px;
+        }
+    }
+
+    changed closing => {
+        if (root.closing) {
+            root.enter = 0;
+            root.lift = 14px;
+        }
     }
 
     Flickable {
+        y: root.lift;
+        height: 100%;
         interactive: true;
         content-width: self.width;
         content-height: body.preferred-height;
@@ -111,9 +130,14 @@ export component DetailPage inherits Rectangle {
                     width: 40px;
                     height: 40px;
                     border-radius: 20px;
-                    background: #14141ACC;
+                    background: back-touch.pressed ? #2A2A33E6 : #14141ACC;
                     border-width: 1px;
                     border-color: #FFFFFF1A;
+                    drop-shadow-color: #66000000;
+                    drop-shadow-blur: 12px;
+                    drop-shadow-offset-y: 2px;
+
+                    animate background { duration: Theme.motion-fast; easing: ease-out; }
 
                     LineIcon {
                         glyph: "M15 4 L7 12 L15 20";
@@ -124,7 +148,7 @@ export component DetailPage inherits Rectangle {
                         y: (parent.height - self.height) / 2;
                     }
 
-                    TouchArea {
+                    back-touch := TouchArea {
                         width: 100%;
                         height: 100%;
                         clicked => { root.close(); }
@@ -138,9 +162,14 @@ export component DetailPage inherits Rectangle {
                     width: 40px;
                     height: 40px;
                     border-radius: 20px;
-                    background: root.saved ? #FFFFFF : #14141ACC;
+                    background: root.saved ? #FFFFFF : (save-touch.pressed ? #2A2A33E6 : #14141ACC);
                     border-width: 1px;
                     border-color: root.saved ? #FFFFFF : #FFFFFF1A;
+                    drop-shadow-color: #66000000;
+                    drop-shadow-blur: 12px;
+                    drop-shadow-offset-y: 2px;
+
+                    animate background { duration: Theme.motion-fast; easing: ease-out; }
 
                     Path {
                         viewbox-width: 24;
@@ -155,7 +184,7 @@ export component DetailPage inherits Rectangle {
                         commands: "M7 3 h10 v18 l-5 -4 -5 4 Z";
                     }
 
-                    TouchArea {
+                    save-touch := TouchArea {
                         width: 100%;
                         height: 100%;
                         clicked => { root.toggle-saved(); }
@@ -505,31 +534,20 @@ export component DetailPage inherits Rectangle {
                         }
                     }
 
-                    // Episode rows: frosted glass, so they read as buttons on the
-                    // backdrop without competing with the artwork.
+                    // Episode rows: the same solid surface card as every other
+                    // button in the app — panel, hairline, white title. The
+                    // still is shown sharp, with no frost and no wash over it,
+                    // and the row brightens while it is held (D66).
                     for episode[index] in root.episodes : Rectangle {
-                        height: 82px;
+                        height: 78px;
                         border-radius: 14px;
-                        background: #1A1A21BF;
+                        background: episode-touch.pressed ? Theme.surface-elevated : Theme.surface;
                         border-width: 1px;
-                        border-color: #FFFFFF14;
+                        border-color: episode-touch.pressed ? #FFFFFF29 : Theme.separator;
                         clip: true;
 
-                        // Slint has no backdrop filter, so the frost is the
-                        // episode's own still, blurred in Rust, under a wash.
-                        Image {
-                            source: episode.blur;
-                            width: 100%;
-                            height: 100%;
-                            image-fit: cover;
-                            opacity: 0.55;
-                        }
-
-                        Rectangle {
-                            width: 100%;
-                            height: 100%;
-                            background: #0A0A0C99;
-                        }
+                        animate background { duration: Theme.motion-fast; easing: ease-out; }
+                        animate border-color { duration: Theme.motion-fast; easing: ease-out; }
 
                         HorizontalLayout {
                             padding-left: Theme.space-2;
@@ -538,7 +556,7 @@ export component DetailPage inherits Rectangle {
 
                             Rectangle {
                                 width: 104px;
-                                height: 66px;
+                                height: 62px;
                                 border-radius: 8px;
                                 background: Theme.surface-elevated;
                                 clip: true;
@@ -549,14 +567,6 @@ export component DetailPage inherits Rectangle {
                                     width: 100%;
                                     height: 100%;
                                     image-fit: cover;
-                                }
-
-                                // The stills are bright next to the black page,
-                                // so each one carries its own shade down.
-                                Rectangle {
-                                    width: 100%;
-                                    height: 100%;
-                                    background: #00000059;
                                 }
 
                                 if episode.watched : EyeBadge {
@@ -587,7 +597,7 @@ export component DetailPage inherits Rectangle {
                             }
                         }
 
-                        TouchArea {
+                        episode-touch := TouchArea {
                             width: 100%;
                             height: 100%;
                             clicked => { root.episode-click(index); }

@@ -74,6 +74,21 @@ export component TabBar inherits Rectangle {
     drop-shadow-blur: 24px;
     drop-shadow-offset-y: 8px;
 
+    // The active destination is a soft capsule that slides between the three
+    // slots rather than a colour that pops on and off.
+    property <length> slot: (root.width - 12px) / 3;
+
+    Rectangle {
+        x: 6px + root.current * root.slot;
+        y: 4px;
+        width: root.slot;
+        height: root.height - 8px;
+        border-radius: (root.height - 8px) / 2;
+        background: #FFFFFF14;
+
+        animate x { duration: Theme.motion-slow; easing: ease-in-out; }
+    }
+
     HorizontalLayout {
         padding-left: 6px;
         padding-right: 6px;

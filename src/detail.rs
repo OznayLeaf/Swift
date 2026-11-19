@@ -333,7 +333,6 @@ fn load_season(ui: &MainWindow, season: u16) {
                             title: episode.name.as_str().into(),
                             meta: episode_meta(episode).into(),
                             still: Image::default(),
-                            blur: Image::default(),
                             watched: watched.contains(
                                 tv_id,
                                 MediaKind::Tv,
@@ -355,10 +354,6 @@ fn load_season(ui: &MainWindow, season: u16) {
                         };
                         let _ = weak.upgrade_in_event_loop(move |ui| {
                             let image = decoded.to_slint_image();
-                            // A tiny blur of the same still is what the row
-                            // paints behind its frosted surface: Slint has no
-                            // backdrop filter, so the blur is precomputed.
-                            let blur = decoded.blurred(48).to_slint_image();
                             let model = ui.get_detail_episodes();
                             // Only patch the row if it still exists (season may
                             // have changed while the image was in flight).
@@ -367,7 +362,6 @@ fn load_season(ui: &MainWindow, season: u16) {
                             {
                                 if let Some(mut row) = model.row_data(index) {
                                     row.still = image;
-                                    row.blur = blur;
                                     model.set_row_data(index, row);
                                 }
                             }
@@ -450,10 +444,18 @@ fn episode_meta(episode: &tmdb::Episode) -> String {
 
 fn close(ui: &Weak<MainWindow>) {
     OPEN.store(false, Ordering::Relaxed);
-    STATE.with(|state| *state.borrow_mut() = State::default());
-    let _ = ui.upgrade_in_event_loop(|ui| {
-        ui.set_detail_open(false);
-        ui.set_detail_toast(SharedString::new());
+    // The page fades and lifts away first, then it is taken down, so Back does
+    // not cut the screen off mid-frame. The delay matches the page's own fade.
+    let weak = ui.clone();
+    let _ = ui.upgrade_in_event_loop(|ui| ui.set_detail_closing(true));
+    crate::app::runtime().spawn(async move {
+        tokio::time::sleep(std::time::Duration::from_millis(180)).await;
+        let _ = weak.upgrade_in_event_loop(|ui| {
+            STATE.with(|state| *state.borrow_mut() = State::default());
+            ui.set_detail_closing(false);
+            ui.set_detail_open(false);
+            ui.set_detail_toast(SharedString::new());
+        });
     });
 }
 

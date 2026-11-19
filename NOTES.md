@@ -529,6 +529,20 @@ because every page changed shape.
   frames are exact multiples of their 62px rows, its list is clipped in its own frame and Close sits
   outside the layout and is declared last so rows can never take its taps. The dim backdrop only
   covers the strip above the sheet, so the nav pill stays reachable while it closes.
+- **D66 — consistency pass, faster art, a smarter Discover.**
+  *Episode rows* drop the frost: the still is sharp, the card is the same `Theme.surface` panel and
+  hairline as every other list row, and it brightens while held. *Detail* now lifts into place and
+  fades/lifts away on close (Rust holds `detail-open` for 180ms so the animation can finish). The tab
+  bar carries a soft capsule that *slides* between the three slots, filter pills and settings rows
+  answer a press with an animated background, and the search field grows a hairline when focused.
+  *Search shortcut* on Home sets `search-focus`, Discover focuses its field 90ms after being built
+  and Android raises the keyboard. *Art* is cached decoded in memory (48 entries, 6 decodes in
+  flight) so revisiting a page is instant, and stream segments go through a 256MB `SimpleCache` with
+  a 60s forward buffer, so resume/scrub/reopen costs no network. *Discover* takes TMDb's weekly
+  trending list when nothing is filtered, Home shelves use trending/movie|tv/week, and the ranker
+  scores a Bayesian rating (vote-count weighted), an exponential freshness decay and log popularity;
+  a genre may own at most two slots near the top, and anime is scored ×0.3 and capped at one per page
+  unless the Animation genre was picked on purpose.
 - **D65 — every player button is the same glass.** Round buttons, the menu pills and the player's
   back button all use the same recipe: `#000000BF` (a quarter transparent, `#000000E6` when active or
   when a menu is open), a `#FFFFFF33` hairline, a drop shadow and a white glyph. The back button is a

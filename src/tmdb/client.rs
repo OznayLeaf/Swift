@@ -110,7 +110,11 @@ struct RawItem {
     #[serde(default)]
     vote_average: f32,
     #[serde(default)]
+    vote_count: u32,
+    #[serde(default)]
     popularity: f32,
+    #[serde(default)]
+    original_language: String,
     #[serde(default)]
     genre_ids: Vec<u32>,
     #[serde(default)]
@@ -151,6 +155,8 @@ impl RawItem {
             backdrop_path: self.backdrop_path,
             rating: self.vote_average,
             popularity: self.popularity,
+            vote_count: self.vote_count,
+            original_language: self.original_language,
             genre_ids: self.genre_ids,
             certification: None,
         }
@@ -420,6 +426,8 @@ impl Detail {
             // A detail response has no popularity or genre ids; nothing that
             // ranks Discover is built from one.
             popularity: 0.0,
+            vote_count: 0,
+            original_language: String::new(),
             genre_ids: Vec::new(),
             certification: self.certification.clone(),
         }

@@ -1,4 +1,4 @@
-//! Building a better Discover page out of TMDb's popularity lists.
+//! Building a better Discover page out of TMDb's lists.
 //!
 //! TMDb sorts a page by a single axis, so taking it as-is gives a wall of
 //! whatever is trending, with the same franchise filling half the grid. This
@@ -6,10 +6,18 @@
 //! them on three things that actually matter when choosing something to watch:
 //! how well rated it is, how recent it is, and how much attention it has.
 //!
+//! The rating half is a Bayesian average rather than the raw number: TMDb's
+//! `vote_average` for a title with nine votes is noise, so a title is pulled
+//! towards the catalogue mean until it has a real audience. That is what keeps
+//! an obscure 9.4 out of the first row and puts the 8.2 with eight thousand
+//! votes there instead.
+//!
 //! Two more passes follow. Titles already watched are dropped, and no genre may
 //! take more than a couple of slots near the top, so a single genre cannot own
-//! the page. Everything is deterministic: the same candidates always rank the
-//! same way, so paging forward does not reshuffle what is already on screen.
+//! the page. Anime is scored down hard and capped at one per page unless the
+//! viewer explicitly asked for animation, because a popularity list is mostly
+//! anime otherwise. Everything is deterministic: the same candidates always
+//! rank the same way, so paging forward does not reshuffle the screen.
 
 use std::collections::{HashMap, HashSet};
 
@@ -18,9 +26,30 @@ use crate::models::{MediaKind, Title};
 const REFERENCE_YEAR: f32 = 2026.0;
 /// How many titles of one genre may appear before the diversity pass defers it.
 const GENRE_CAP: usize = 2;
+/// TMDb animation genre id.
+const ANIMATION: u32 = 16;
+/// Votes at which a title's own average counts as much as the catalogue mean.
+const VOTE_PRIOR: f32 = 250.0;
+/// The catalogue mean a thin vote count is pulled towards.
+const MEAN_RATING: f32 = 6.8;
+/// Anime kept per page when the viewer did not ask for animation.
+const ANIME_CAP: usize = 1;
 
-/// Ranks and trims a page of candidates.
+/// Japanese, Chinese or Korean animation is what reads as anime in a TMDb
+/// list; western animation (Pixar, adult sitcoms) is left alone.
+pub fn is_anime(title: &Title) -> bool {
+    title.genre_ids.contains(&ANIMATION)
+        && matches!(title.original_language.as_str(), "ja" | "zh" | "ko")
+}
+
+/// Ranks and trims a page of candidates, keeping anime rare.
 pub fn rank(titles: Vec<Title>, limit: usize) -> Vec<Title> {
+    rank_for(titles, limit, false)
+}
+
+/// `allow_anime` is set when the viewer picked the Animation genre themselves:
+/// then their choice is obeyed instead of being penalised.
+pub fn rank_for(titles: Vec<Title>, limit: usize, allow_anime: bool) -> Vec<Title> {
     let watched = crate::storage::watched::store();
     let mut seen: HashSet<(u64, MediaKind)> = HashSet::new();
     let mut scored: Vec<(f32, Title)> = Vec::new();
@@ -32,7 +61,7 @@ pub fn rank(titles: Vec<Title>, limit: usize) -> Vec<Title> {
         if watched.has_title(title.id, title.kind) {
             continue;
         }
-        scored.push((score(&title), title));
+        scored.push((score(&title, allow_anime), title));
     }
 
     scored.sort_by(|a, b| {
@@ -45,18 +74,31 @@ pub fn rank(titles: Vec<Title>, limit: usize) -> Vec<Title> {
     let mut counts: HashMap<u32, usize> = HashMap::new();
     let mut picked: Vec<Title> = Vec::with_capacity(limit);
     let mut deferred: Vec<Title> = Vec::new();
+    let mut anime = 0usize;
 
     for (_, title) in scored {
         if picked.len() >= limit {
             break;
         }
-        let genre = title.genre_ids.first().copied().unwrap_or(0);
-        let count = counts.entry(genre).or_insert(0);
-        if *count >= GENRE_CAP && picked.len() < soft_limit {
+        let is_anime = is_anime(&title) && !allow_anime;
+        if is_anime && anime >= ANIME_CAP {
             deferred.push(title);
             continue;
         }
-        *count += 1;
+        let crowded = title
+            .genre_ids
+            .iter()
+            .any(|genre| counts.get(genre).copied().unwrap_or(0) >= GENRE_CAP);
+        if crowded && picked.len() < soft_limit {
+            deferred.push(title);
+            continue;
+        }
+        for genre in &title.genre_ids {
+            *counts.entry(*genre).or_insert(0) += 1;
+        }
+        if is_anime {
+            anime += 1;
+        }
         picked.push(title);
     }
 
@@ -70,14 +112,36 @@ pub fn rank(titles: Vec<Title>, limit: usize) -> Vec<Title> {
     picked
 }
 
-/// 0–1: half quality, a quarter freshness, a fifth attention.
-fn score(title: &Title) -> f32 {
-    let rating = (title.rating / 10.0).clamp(0.0, 1.0);
+/// Everything on a shelf, minus anime, so the Home rows stay mixed.
+pub fn without_anime(titles: Vec<Title>) -> Vec<Title> {
+    let mut kept: Vec<Title> = titles.into_iter().filter(|title| !is_anime(title)).collect();
+    kept.shrink_to_fit();
+    kept
+}
+
+/// 0–1: quality, then freshness, then attention.
+fn score(title: &Title, allow_anime: bool) -> f32 {
+    // Bayesian average: a rating only outweighs the catalogue mean once the
+    // title has a real number of votes behind it.
+    let votes = title.vote_count as f32;
+    let bayes = (votes / (votes + VOTE_PRIOR)) * title.rating
+        + (VOTE_PRIOR / (votes + VOTE_PRIOR)) * MEAN_RATING;
+    let quality = (bayes / 10.0).clamp(0.0, 1.0);
+
+    // Exponential decay: three years old is still fresh, thirty is not.
     let age = (REFERENCE_YEAR - title.year.unwrap_or(1990) as f32).max(0.0);
-    let fresh = (1.0 - age / 40.0).clamp(0.0, 1.0);
+    let fresh = (-age / 16.0).exp();
+
     // log-scaled: 10 popularity and 2000 popularity must not differ by 200x.
-    let attention = ((title.popularity.max(0.0) + 1.0).ln() / 8.0).clamp(0.0, 1.0);
-    rating * 0.55 + fresh * 0.25 + attention * 0.20
+    let attention = ((title.popularity.max(0.0) + 1.0).ln() / 9.0).clamp(0.0, 1.0);
+
+    let base = quality * 0.52 + fresh * 0.26 + attention * 0.22;
+    if !allow_anime && is_anime(title) {
+        // Sinks anime below almost anything else without banning it outright.
+        base * 0.3
+    } else {
+        base
+    }
 }
 
 #[cfg(test)]
@@ -95,6 +159,8 @@ mod tests {
             backdrop_path: None,
             rating,
             popularity,
+            vote_count: 4_000,
+            original_language: "en".to_string(),
             genre_ids: vec![genre],
             certification: None,
         }
@@ -131,5 +197,34 @@ mod tests {
             2,
         );
         assert_eq!(ranked[0].id, 2);
+    }
+
+    #[test]
+    fn a_thin_vote_count_loses_to_a_real_audience() {
+        let mut noisy = title(1, 9.4, 2025, 60.0, 18);
+        noisy.vote_count = 9;
+        let solid = title(2, 8.2, 2025, 60.0, 18);
+        let ranked = rank(vec![noisy, solid], 2);
+        assert_eq!(ranked[0].id, 2);
+    }
+
+    #[test]
+    fn anime_is_rare_on_the_page() {
+        let mut candidates: Vec<Title> = (0..5)
+            .map(|id| {
+                let mut anime = title(id, 9.0, 2025, 500.0, ANIMATION);
+                anime.original_language = "ja".to_string();
+                anime
+            })
+            .collect();
+        candidates.extend((10..16).map(|id| title(id, 7.0, 2024, 20.0, 18)));
+
+        let ranked = rank(candidates.clone(), 6);
+        let anime = ranked.iter().filter(|title| is_anime(title)).count();
+        assert_eq!(anime, 1, "only one anime in a page of six");
+
+        // Asking for animation explicitly keeps them.
+        let allowed = rank_for(candidates, 6, true);
+        assert!(allowed.iter().filter(|title| is_anime(title)).count() > 1);
     }
 }

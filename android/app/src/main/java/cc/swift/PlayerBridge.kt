@@ -28,6 +28,9 @@ import androidx.media3.common.VideoSize
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.datasource.DefaultHttpDataSource
 import androidx.media3.datasource.ResolvingDataSource
+import androidx.media3.datasource.cache.CacheDataSource
+import androidx.media3.datasource.cache.LeastRecentlyUsedCacheEvictor
+import androidx.media3.datasource.cache.SimpleCache
 import androidx.media3.exoplayer.DefaultLoadControl
 import androidx.media3.exoplayer.DefaultRenderersFactory
 import androidx.media3.exoplayer.Renderer
@@ -39,6 +42,7 @@ import androidx.media3.exoplayer.source.SingleSampleMediaSource
 import androidx.media3.exoplayer.text.TextOutput
 import androidx.media3.exoplayer.text.TextRenderer
 import org.json.JSONArray
+import java.io.File
 
 /**
  * Thin Android helper (architecture.md §3, §10): the only place that touches
@@ -70,6 +74,16 @@ object PlayerBridge {
     private const val EVENT_AUDIO = 9
 
     private val handler = Handler(Looper.getMainLooper())
+
+    // One SimpleCache per process, opened lazily and kept: it must never be
+    // opened twice for the same directory.
+    private var cache: SimpleCache? = null
+
+    private fun streamCache(context: Context): SimpleCache = cache ?: SimpleCache(
+        File(context.cacheDir, "streams"),
+        LeastRecentlyUsedCacheEvictor(256L * 1024 * 1024),
+    ).also { cache = it }
+
     private var activity: Activity? = null
     private var player: ExoPlayer? = null
     // The picture is a SurfaceView layer above the window; captions therefore
@@ -236,7 +250,7 @@ object PlayerBridge {
             .setReadTimeoutMs(20_000)
 
         // The engine token belongs to loopback requests only (architecture.md §10).
-        val dataSourceFactory = ResolvingDataSource.Factory(httpFactory) { spec ->
+        val resolving = ResolvingDataSource.Factory(httpFactory) { spec ->
             val host = spec.uri.host
             if (host == "127.0.0.1" || host == "localhost") {
                 spec.withRequestHeaders(mapOf("X-Swift-Token" to token))
@@ -245,9 +259,19 @@ object PlayerBridge {
             }
         }
 
-        // Fast first frame: start after a small buffer, then keep a lot.
+        // Segments already watched are served from disk, so resuming, scrubbing
+        // back and reopening an episode cost no network at all (D66). The URLs
+        // are stable, so the cache keys are too.
+        val dataSourceFactory = CacheDataSource.Factory()
+            .setCache(streamCache(current))
+            .setUpstreamDataSourceFactory(resolving)
+            .setFlags(CacheDataSource.FLAG_IGNORE_CACHE_ON_ERROR)
+
+        // Fast first frame, then keep a deep cushion: playback starts after
+        // under a second of video but keeps a full minute ahead, so a slow
+        // moment further in does not turn into a spinner.
         val loadControl = DefaultLoadControl.Builder()
-            .setBufferDurationsMs(8_000, 45_000, 700, 1_500)
+            .setBufferDurationsMs(10_000, 60_000, 800, 1_600)
             .setPrioritizeTimeOverSizeThresholds(true)
             .build()
 

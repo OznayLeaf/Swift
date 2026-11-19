@@ -72,6 +72,9 @@ export component MainWindow inherits Window {
     in-out property <[string]> year-labels;
     in-out property <[string]> rating-labels;
     in-out property <[string]> sort-labels;
+    // Set by the Home search shortcut: Discover opens with the field focused
+    // and the keyboard up, so typing starts straight away.
+    in-out property <bool> search-focus: false;
 
     callback discover-query-edited(string);
     callback discover-more;
@@ -104,6 +107,9 @@ export component MainWindow inherits Window {
 
     // -------------------------------------------------------------- detail ---
     in-out property <bool> detail-open: false;
+    // True for the frame between Back and the page being taken down, so the
+    // page animates out instead of disappearing.
+    in-out property <bool> detail-closing: false;
     in-out property <DetailData> detail;
     in-out property <bool> detail-loading: false;
     in-out property <string> detail-error: "";
@@ -231,7 +237,11 @@ export component MainWindow inherits Window {
                 hero-open => { root.home-hero-open(); }
                 continue-open(index) => { root.home-continue-open(index); }
                 open(heading, card) => { root.home-open(heading, card); }
-                search => { root.home-search(); }
+                search => {
+                    root.search-focus = true;
+                    root.current-tab = 1;
+                    root.home-search();
+                }
                 retry => { root.home-retry(); }
                 hero-changed(index) => { root.hero-changed(index); }
             }
@@ -254,6 +264,7 @@ export component MainWindow inherits Window {
                 year-labels: root.year-labels;
                 rating-labels: root.rating-labels;
                 sort-labels: root.sort-labels;
+                focus-search <=> root.search-focus;
 
                 query-edited(text) => { root.discover-query-edited(text); }
                 search-submitted => { root.discover-query-edited(root.search-query); }
@@ -322,6 +333,7 @@ export component MainWindow inherits Window {
         episodes: root.detail-episodes;
         toast: root.detail-toast;
         start-tab: root.detail-start-tab;
+        closing: root.detail-closing;
 
         close => { root.detail-close(); }
         watch => { root.detail-watch(); }

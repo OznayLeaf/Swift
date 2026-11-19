@@ -58,6 +58,11 @@ pub struct Title {
     pub genre_ids: Vec<u32>,
     /// TMDb's popularity score; Discover ranks on it.
     pub popularity: f32,
+    /// How many votes the average came from. A 9.0 from twelve people is not a
+    /// better title than an 8.2 from eight thousand, so the ranker weighs it.
+    pub vote_count: u32,
+    /// ISO code from TMDb. "ja" animation is anime, which Discover keeps rare.
+    pub original_language: String,
     pub certification: Option<String>,
 }
 

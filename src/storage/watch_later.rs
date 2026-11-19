@@ -56,6 +56,8 @@ impl Entry {
             backdrop_path: None,
             rating: self.rating,
             popularity: 0.0,
+            vote_count: 0,
+            original_language: String::new(),
             genre_ids: Vec::new(),
             certification: None,
         }

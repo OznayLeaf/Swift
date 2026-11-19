@@ -6,11 +6,21 @@
 //! a `slint::Image`. No decoded pixels are cached in Rust — the Slint models own
 //! the images once they exist, so a second cache would only double memory.
 
+use std::collections::HashMap;
 use std::path::PathBuf;
+use std::sync::{Arc, Mutex};
 
 use image::imageops::FilterType;
+use tokio::sync::Semaphore;
 
 use crate::tmdb::cache::DiskCache;
+
+/// Decoded images kept in memory, so going back to a page is instant instead
+/// of a disk read and a decode per card. Roughly 30 MB at the poster size.
+const MEMORY_ENTRIES: usize = 48;
+/// Decodes in flight at once. Higher just queues on the CPU and makes the grid
+/// arrive in clumps; this keeps it arriving continuously.
+const MAX_IN_FLIGHT: usize = 6;
 
 /// One separable box-blur pass over `src`, clamping at the edges.
 fn box_pass(
@@ -60,6 +70,8 @@ pub enum Error {
 pub struct Loader {
     http: reqwest::Client,
     dir: Option<PathBuf>,
+    memory: Mutex<HashMap<String, Arc<Decoded>>>,
+    permits: Semaphore,
 }
 
 /// Decoded, downscaled pixels ready for `slint::Image::from_rgba8`.
@@ -77,7 +89,35 @@ impl Loader {
                 log::warn!("could not create the image cache at {}: {error}", dir.display());
             }
         }
-        Self { http, dir }
+        Self {
+            http,
+            dir,
+            memory: Mutex::new(HashMap::new()),
+            permits: Semaphore::new(MAX_IN_FLIGHT),
+        }
+    }
+
+    fn memory_key(url: &str, target_width: u32) -> String {
+        format!("{target_width}:{url}")
+    }
+
+    fn memory(&self, key: &str) -> Option<Arc<Decoded>> {
+        self.memory
+            .lock()
+            .ok()
+            .and_then(|memory| memory.get(key).cloned())
+    }
+
+    fn remember(&self, key: String, decoded: Arc<Decoded>) {
+        let Ok(mut memory) = self.memory.lock() else {
+            return;
+        };
+        if memory.len() >= MEMORY_ENTRIES {
+            // A flush is cheaper than tracking recency, and a poster miss is
+            // only one disk read plus one decode.
+            memory.clear();
+        }
+        memory.insert(key, decoded);
     }
 
     fn path_for(&self, url: &str) -> Option<PathBuf> {
@@ -113,7 +153,20 @@ impl Loader {
     }
 
     /// Fetches, decodes and downscales an image to `target_width` pixels wide.
-    pub async fn load(&self, url: &str, target_width: u32) -> Result<Decoded, Error> {
+    ///
+    /// An image already decoded at this width is answered from memory, which is
+    /// what makes returning to a page instant.
+    pub async fn load(&self, url: &str, target_width: u32) -> Result<Arc<Decoded>, Error> {
+        let key = Self::memory_key(url, target_width);
+        if let Some(hit) = self.memory(&key) {
+            return Ok(hit);
+        }
+        let _permit = self.permits.acquire().await;
+        // Another task may have finished the same image while this one waited.
+        if let Some(hit) = self.memory(&key) {
+            return Ok(hit);
+        }
+
         let bytes = self.bytes(url).await?;
         let decoded = tokio::task::spawn_blocking(move || -> Result<Decoded, Error> {
             let image = image::load_from_memory(&bytes)?;
@@ -138,6 +191,8 @@ impl Loader {
             log::error!("image worker failed: {error}");
             Error::Io(std::io::Error::other("image worker panicked"))
         })??;
+        let decoded = Arc::new(decoded);
+        self.remember(key, decoded.clone());
         Ok(decoded)
     }
 }

@@ -26,7 +26,7 @@ use crate::{CatalogRow, HeroData, MainWindow, Poster};
 
 const ROW_LIMIT: usize = 14;
 const HERO_COUNT: usize = 5;
-const POSTER_CONCURRENCY: usize = 4;
+const POSTER_CONCURRENCY: usize = 8;
 /// Width of the blurred app backdrop. Small enough that the box blur is free.
 const BACKDROP_BLUR_WIDTH: u32 = 96;
 
@@ -409,16 +409,19 @@ fn load(ui: Weak<MainWindow>) {
         });
     }
 
-    // The two suggestion shelves.
+    // The two suggestion shelves. Weekly trending is fresher than a popularity
+    // sort: it is what people are actually watching this week.
     let (movies, tv) = (
-        discover_request(
-            MediaKind::Movie,
-            vec![("sort_by".into(), "popularity.desc".into())],
-        ),
-        discover_request(
-            MediaKind::Tv,
-            vec![("sort_by".into(), "popularity.desc".into())],
-        ),
+        ListRequest {
+            kind: MediaKind::Movie,
+            path: "trending/movie/week".to_string(),
+            params: Vec::new(),
+        },
+        ListRequest {
+            kind: MediaKind::Tv,
+            path: "trending/tv/week".to_string(),
+            params: Vec::new(),
+        },
     );
     for (heading, request) in [(MOVIES_HEADING, movies), (TV_HEADING, tv)] {
         let client = client.clone();
@@ -436,6 +439,8 @@ fn load(ui: Weak<MainWindow>) {
             if mature {
                 titles = crate::mature::filter(client.clone(), titles).await;
             }
+            // Shelves stay mixed: anime is Discover's problem, not Home's.
+            titles = crate::recommend::without_anime(titles);
             let titles_for_ui = titles.clone();
             let ui_for_ui = ui.clone();
             let _ = ui.upgrade_in_event_loop(move |ui| {

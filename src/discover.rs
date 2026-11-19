@@ -464,6 +464,52 @@ async fn fetch(
         return Ok((crate::recommend::rank(filtered, PAGE_ITEMS), total_pages));
     }
 
+    // Nothing chosen at all: TMDb's weekly trending list is a better starting
+    // point than any single discover query, because it is what people are
+    // actually watching this week rather than what happens to be popular on
+    // one axis (D66). Two TMDb pages feed one page on screen, as everywhere
+    // else here.
+    let default_view = filters.kind == 0
+        && filters.genre == 0
+        && filters.year == 0
+        && filters.rating == 0
+        && filters.sort == 0;
+    if default_view {
+        let list = ListRequest {
+            kind: MediaKind::Movie,
+            path: "trending/all/week".to_string(),
+            params: Vec::new(),
+        };
+        let first = request.page.saturating_mul(2).saturating_sub(1).max(1);
+        let mut tasks = tokio::task::JoinSet::new();
+        for page in [first, first + 1] {
+            let client = client.clone();
+            let list = list.clone();
+            tasks.spawn(async move { client.page(&list, page).await });
+        }
+        let mut merged: Vec<Title> = Vec::new();
+        let mut total = 0u32;
+        while let Some(joined) = tasks.join_next().await {
+            match joined {
+                Ok(Ok((titles, count))) => {
+                    total = total.max(count);
+                    merged.extend(titles);
+                }
+                Ok(Err(error)) => log::warn!("trending failed: {error}"),
+                Err(error) => log::warn!("trending task failed: {error}"),
+            }
+        }
+        if !merged.is_empty() {
+            let merged = if request.mature {
+                crate::mature::filter(client.clone(), merged).await
+            } else {
+                merged
+            };
+            let pages = total.div_ceil(2).max(1);
+            return Ok((crate::recommend::rank(merged, PAGE_ITEMS), pages));
+        }
+    }
+
     let mut kinds: Vec<MediaKind> = Vec::new();
     match filters.kind {
         1 => kinds.push(MediaKind::Movie),
@@ -545,7 +591,12 @@ async fn fetch(
 
     // Two TMDb pages were consumed for every one shown.
     let total_pages = pages.into_iter().min().unwrap_or(1).div_ceil(2).max(1);
-    Ok((crate::recommend::rank(merged, PAGE_ITEMS), total_pages))
+    // Picking Animation yourself means you want animation, anime included.
+    let allow_anime = filters.genre == 11;
+    Ok((
+        crate::recommend::rank_for(merged, PAGE_ITEMS, allow_anime),
+        total_pages,
+    ))
 }
 
 /// Re-reads the watched store onto the cards on screen, so a finished title
