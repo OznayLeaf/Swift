@@ -529,6 +529,10 @@ because every page changed shape.
   frames are exact multiples of their 62px rows, its list is clipped in its own frame and Close sits
   outside the layout and is declared last so rows can never take its taps. The dim backdrop only
   covers the strip above the sheet, so the nav pill stays reachable while it closes.
+- **D65 — every player button is the same glass.** Round buttons, the menu pills and the player's
+  back button all use the same recipe: `#000000BF` (a quarter transparent, `#000000E6` when active or
+  when a menu is open), a `#FFFFFF33` hairline, a drop shadow and a white glyph. The back button is a
+  `RoundButton` now instead of its own lighter circle, so it can never drift from the transport.
 - **D58 — episode rows and season chips are frosted.** The detail page paints each row's own still,
   blurred at 96px in Rust, under a `#0A0A0C99` wash. The season chips are plain translucent black
   pills (`#17171ECC`) with the label centred in the pill, so the chip's rectangle is exactly the hitbox.
