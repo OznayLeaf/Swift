@@ -11,7 +11,9 @@ export { Theme }
 
 export component MainWindow inherits Window {
     title: "Swift";
-    background: Theme.bg;
+    // Clear while the player is up: the video surface sits underneath and shows
+    // through, so the controls and sheets are drawn over the picture (D59).
+    background: root.player-open ? transparent : Theme.bg;
     preferred-width: 412px;
     preferred-height: 892px;
 
@@ -163,6 +165,10 @@ export component MainWindow inherits Window {
         y: 0;
         width: 100%;
         height: 100%;
+        // Nothing here while the player is up: the page is clear so the video
+        // surface underneath shows through, and a blurred backdrop must not
+        // wash over it.
+        visible: !root.player-open;
         background: Theme.bg;
 
         Image {
@@ -180,6 +186,7 @@ export component MainWindow inherits Window {
             opacity: root.backdrop-fade;
             animate opacity { duration: Theme.motion-hero; easing: ease-in-out; }
         }
+
 
         Rectangle {
             width: 100%;
@@ -204,6 +211,8 @@ export component MainWindow inherits Window {
     }
 
     VerticalLayout {
+        visible: !root.player-open;
+
         Rectangle {
             vertical-stretch: 1;
 

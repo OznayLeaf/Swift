@@ -31,12 +31,18 @@ pub fn start(ui: &MainWindow) {
 }
 
 pub fn refresh(ui: &Weak<MainWindow>) {
-    let entries: Vec<Entry> = store()
-        .items()
-        .into_iter()
-        .filter(resumable)
+    let all = store().items();
+    let entries: Vec<Entry> = all
+        .iter()
+        .filter(|entry| resumable(entry))
         .take(ROW_LIMIT)
+        .cloned()
         .collect();
+    log::info!(
+        "continue watching: {} of {} entries",
+        entries.len(),
+        all.len()
+    );
 
     let entries_for_ui = entries.clone();
     let ui_for_ui = ui.clone();

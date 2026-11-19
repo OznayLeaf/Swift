@@ -464,33 +464,26 @@ export component DetailPage inherits Rectangle {
                             spacing: Theme.space-2;
                             height: 42px;
 
+                            // A blurred black pill, not the artwork: the chip's
+                            // whole rectangle is the hitbox and the label is
+                            // centred inside it, so the two cannot drift.
                             for chip[index] in root.seasons : Rectangle {
-                                width: max(72px, chip-label.preferred-width + 32px);
+                                width: max(76px, chip-label.preferred-width + 34px);
                                 height: 38px;
                                 border-radius: Theme.radius-pill;
-                                background: chip.number == root.season ? #FFFFFF : #1A1A21CC;
+                                background: chip.number == root.season ? #FFFFFF : #17171ECC;
                                 border-width: 1px;
-                                border-color: chip.number == root.season ? #FFFFFF00 : #FFFFFF14;
-                                clip: true;
-
-                                // Frosted like the episode rows: the title's own
-                                // blurred artwork under a dark wash.
-                                if chip.number != root.season : Image {
-                                    source: root.detail.blur;
-                                    width: 100%;
-                                    height: 100%;
-                                    image-fit: cover;
-                                    opacity: 0.5;
-                                }
+                                border-color: chip.number == root.season ? #FFFFFF00 : #FFFFFF1A;
 
                                 chip-label := Text {
-                                    x: (parent.width - self.preferred-width) / 2;
-                                    width: self.preferred-width;
+                                    x: 0;
+                                    width: 100%;
                                     height: 100%;
                                     text: chip.label;
                                     color: chip.number == root.season ? #000000 : Theme.text-primary;
                                     font-size: Theme.font-caption;
                                     font-weight: Theme.weight-semibold;
+                                    horizontal-alignment: center;
                                     vertical-alignment: center;
                                 }
 

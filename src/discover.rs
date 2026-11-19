@@ -161,6 +161,11 @@ pub fn start(ui: &MainWindow) {
                 let mut state = lock();
                 let next_page = state.page + 1;
                 let generation = state.generation;
+                log::info!(
+                    "discover more: page {next_page} of {} (loading {})",
+                    state.total_pages,
+                    state.loading
+                );
                 if state.loading || state.page >= state.total_pages {
                     None
                 } else if let Some(request) = state.request.as_ref() {
@@ -174,6 +179,9 @@ pub fn start(ui: &MainWindow) {
                 }
             };
             if let Some(request) = next {
+                // Tell the grid a page is on its way, so its timer waits for
+                // this one instead of asking again every 400ms.
+                let _ = weak.upgrade_in_event_loop(|ui| ui.set_discover_loading(true));
                 spawn_page(weak.clone(), request);
             }
         }
@@ -376,6 +384,13 @@ async fn fetch_page(ui: Weak<MainWindow>, request: Request) {
             let titles_for_ui = titles.clone();
             let weak = ui.clone();
             let has_more = request.page < total_pages;
+            log::info!(
+                "discover page {}: {} titles, {} pages, has_more {}",
+                request.page,
+                titles_for_ui.len(),
+                total_pages,
+                has_more
+            );
             let _ = ui.upgrade_in_event_loop(move |ui| {
                 let posters: Vec<Poster> = titles_for_ui.iter().map(cards::grid_poster).collect();
                 if first_page {

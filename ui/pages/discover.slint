@@ -295,7 +295,7 @@ export component DiscoverPage inherits Rectangle {
             // Ask for the next page before the end is actually reached.
             changed content-y => {
                 if (root.has-more && !root.loading
-                    && flick.content-y + flick.height > flick.content-height - 900px) {
+                    && -1 * flick.content-y > flick.content-height - flick.height - 900px) {
                     root.more();
                 }
             }
@@ -387,7 +387,9 @@ export component DiscoverPage inherits Rectangle {
         interval: 400ms;
         running: root.has-more && !root.loading && root.error == "";
         triggered => {
-            if (flick.content-y + flick.height > flick.content-height - 1200px) {
+            // Slint's content-y is the offset applied to the content, so it is
+            // negative once scrolled: the distance travelled is -content-y.
+            if (-1 * flick.content-y > flick.content-height - flick.height - 1200px) {
                 root.more();
             }
         }

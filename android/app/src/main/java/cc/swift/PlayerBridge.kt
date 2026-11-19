@@ -82,16 +82,8 @@ object PlayerBridge {
     private var locked = false
     private var controlsVisible = true
 
-    // Reserved control bars on the Slint player page, in dp. Both sides agree on
-    // these numbers: Slint lays the bars out, Kotlin keeps the video out of them.
-    // Watching is widescreen, and portrait-sized bars would eat half of a
-    // landscape screen, so each orientation has its own pair.
-    private const val TOP_BAR_DP = 60f
-    private const val BOTTOM_BAR_DP = 162f
-    private const val TOP_BAR_LANDSCAPE_DP = 44f
-    private const val BOTTOM_BAR_LANDSCAPE_DP = 96f
-    // Caption strip drawn by Slint just above the bottom bar (D34).
-    private const val CAPTION_DP = 40f
+    // The control bars and the caption strip are Slint overlays drawn on top of
+    // the picture, so the surface reserves none of them.
 
     fun attach(activity: Activity) {
         this.activity = activity
@@ -445,16 +437,17 @@ object PlayerBridge {
     private fun ensureSurface(activity: Activity): SurfaceView {
         surfaceView?.let { return it }
         val view = SurfaceView(activity)
-        // Above the Slint window: the window is opaque, so a surface behind it
-        // would never be visible. The Slint player page keeps solid bars free
-        // of the video instead of drawing controls on top of it (D27).
+        // Below the Slint surface, at the bottom of the hierarchy: the player
+        // page is transparent there, so the picture shows through it while every
+        // control, sheet and caption is drawn on top of the video (D59).
         view.setZOrderMediaOverlay(false)
-        view.setZOrderOnTop(true)
-        view.setBackgroundColor(Color.BLACK)
-        view.holder.setFormat(android.graphics.PixelFormat.OPAQUE)
+        view.setZOrderOnTop(false)
+        view.setBackgroundColor(Color.TRANSPARENT)
+        view.holder.setFormat(android.graphics.PixelFormat.TRANSLUCENT)
         val root = activity.window.decorView as FrameLayout
         root.addView(
             view,
+            0,
             FrameLayout.LayoutParams(
                 FrameLayout.LayoutParams.MATCH_PARENT,
                 FrameLayout.LayoutParams.MATCH_PARENT,
@@ -494,15 +487,11 @@ object PlayerBridge {
         } else {
             null
         }
-        val landscape = containerWidth > containerHeight
-        val topBar = if (landscape) TOP_BAR_LANDSCAPE_DP else TOP_BAR_DP
-        val bottomBar = if (landscape) BOTTOM_BAR_LANDSCAPE_DP else BOTTOM_BAR_DP
-        val topPx = if (controlsVisible) ((topBar * density).toInt() + (insets?.top ?: 0)) else 0
-        val bottomPx =
-            // The caption strip lives outside the picture either way, so the
-            // surface never sits on top of it.
-            (((if (controlsVisible) bottomBar else 0f) + CAPTION_DP) * density).toInt() +
-                (if (controlsVisible) insets?.bottom ?: 0 else 0)
+        // The picture fills the whole window: the bars and the caption strip are
+        // drawn over it, so nothing is reserved for them and there is no black
+        // strip along the bottom edge. Only the system insets are kept clear.
+        val topPx = insets?.top ?: 0
+        val bottomPx = insets?.bottom ?: 0
         val availableWidth = containerWidth
         val availableHeight = (containerHeight - topPx - bottomPx).coerceAtLeast(1)
 

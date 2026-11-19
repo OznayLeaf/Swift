@@ -480,9 +480,22 @@ because every page changed shape.
   hero cards follows the finger and snaps to a slide; the backdrop underneath fades through two images
   (`backdrop-prev` under a `backdrop-fade` opacity animated over `motion-hero`, 420ms) instead of cutting.
   Blurred artwork is also saturated 1.25×, which is what makes the posters behind the pages read.
+- **D59 — the video is the bottom layer.** The picture is a `SurfaceView` added at
+  index 0 without `setZOrderOnTop`, and the player page, the window and the page
+  backdrop are all transparent while it is open. Everything Slint draws — bars,
+  menus, captions — is therefore over the video, which is what the old
+  "reserve solid bars around the picture" (D27) design could not do. Nothing is
+  reserved around the surface either (`layoutSurface` keeps only the system
+  insets), so there is no black strip under the picture.
+- **D60 — Discover's endless scroll was a sign error.** Slint's `content-y` is the
+  offset applied to the content and is negative once scrolled, so the near-end
+  test `content-y + height > content-height - 1200px` could never be true and no
+  page was ever requested. It is now `-content-y > content-height - height - 1200px`,
+  in both the scroll handler and the 400ms timer, and a page that is on its way
+  sets `discover-loading` so the timer waits instead of asking every tick.
 - **D58 — episode rows and season chips are frosted.** The detail page paints each row's own still,
-  blurred at 96px in Rust, under a `#0A0A0C99` wash, and the chips reuse the poster's blur, so the rows
-  read as separate buttons without leaving the app's translucent style.
+  blurred at 96px in Rust, under a `#0A0A0C99` wash. The season chips are plain translucent black
+  pills (`#17171ECC`) with the label centred in the pill, so the chip's rectangle is exactly the hitbox.
 
 ### Verified on the emulator
 

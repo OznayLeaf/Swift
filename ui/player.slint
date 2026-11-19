@@ -117,7 +117,9 @@ export component PlayerPage inherits Rectangle {
     callback pick-audio(int);
     callback next-episode;
 
-    background: #0A0A0C;
+    // Clear: the video surface shows through the page and the bars paint over
+    // it, so menus and captions are never hidden behind the picture (D59).
+    background: transparent;
 
     // Widescreen is the normal way to watch, so the bars slim down there: a
     // portrait-height bar would eat half of a 1080p landscape screen. Kotlin
@@ -215,7 +217,7 @@ export component PlayerPage inherits Rectangle {
 
         RoundButton {
             x: (root.width - parent.cluster) / 2;
-            y: root.compact ? 37px : 20px;
+            y: root.compact ? 46px : 20px;
             box: root.compact ? 34px : 44px;
             glyph: root.compact ? 16px : 19px;
             commands: "M12 4 a8 8 0 1 1 -8 8 M12 4 L8.5 1.5 M12 4 L8.5 6.5 M4 12 L6 12";
@@ -224,7 +226,7 @@ export component PlayerPage inherits Rectangle {
 
         PlayButton {
             x: (root.width - self.box) / 2;
-            y: root.compact ? 32px : 14px;
+            y: root.compact ? 41px : 14px;
             box: root.compact ? 44px : 56px;
             playing: root.playing;
             clicked => { root.toggle-play(); }
@@ -232,7 +234,7 @@ export component PlayerPage inherits Rectangle {
 
         RoundButton {
             x: (root.width - parent.cluster) / 2 + parent.cluster - self.box;
-            y: root.compact ? 37px : 20px;
+            y: root.compact ? 46px : 20px;
             box: root.compact ? 34px : 44px;
             glyph: root.compact ? 16px : 19px;
             commands: "M12 4 a8 8 0 1 0 8 8 M12 4 L8.5 1.5 M12 4 L8.5 6.5 M20 12 L18 12";
@@ -241,7 +243,7 @@ export component PlayerPage inherits Rectangle {
 
         RoundButton {
             x: root.width - Theme.safe-right - Theme.space-4 - 36px;
-            y: root.compact ? 34px : 24px;
+            y: root.compact ? 45px : 24px;
             box: 36px;
             glyph: 16px;
             active: root.locked;
@@ -412,14 +414,36 @@ export component PlayerPage inherits Rectangle {
         }
     }
 
-    // Options sheet for the three menus, above the bar (§10). The panel is
-    // sized from the number of options, so nothing is clipped.
+    // The three menus are sheets in the same style as Discover's filter panel:
+    // transparent black that reaches the bottom edge of the screen, with the
+    // options above the bar and a spring as it arrives.
+    property <float> sheet: 0;
+    property <float> sheet-target: root.menu == 0 ? 0 : 1;
+    property <float> sheet-velocity: 0;
+
+    // Runs only while it is still travelling, so it needs no start flag.
+    Timer {
+        interval: 16ms;
+        running: Math.abs(root.sheet-target - root.sheet) > 0.002
+            || Math.abs(root.sheet-velocity) > 0.02;
+        triggered => {
+            root.sheet-velocity += (270 * (root.sheet-target - root.sheet) - 21 * root.sheet-velocity) * 0.016;
+            root.sheet += root.sheet-velocity * 0.016;
+            if Math.abs(root.sheet-target - root.sheet) < 0.002 && Math.abs(root.sheet-velocity) < 0.02 {
+                root.sheet = root.sheet-target;
+                root.sheet-velocity = 0;
+            }
+        }
+    }
+
     if root.menu != 0 : Rectangle {
-        y: root.height - self.height - root.bottom-bar - Theme.safe-bottom;
+        y: root.height - self.height + (1 - root.sheet) * 90px;
         width: 100%;
-        height: (root.menu == 1 ? root.subtitle-labels.length : root.menu == 3 ? root.audio-labels.length : root.quality-labels.length) * 46px + 66px;
+        // Sized by the option count, then carried down to the screen's edge so
+        // the panel is a backdrop rather than a floating card.
+        height: (root.menu == 1 ? root.subtitle-labels.length : root.menu == 3 ? root.audio-labels.length : root.quality-labels.length) * 46px + 66px + root.bottom-bar + Theme.safe-bottom;
         border-radius: 22px;
-        background: #1A1A21F7;
+        background: #000000E6;
         border-width: 1px;
         border-color: #FFFFFF1F;
 
