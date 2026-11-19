@@ -51,11 +51,17 @@ pub fn rank(titles: Vec<Title>, limit: usize) -> Vec<Title> {
 /// then their choice is obeyed instead of being penalised.
 pub fn rank_for(titles: Vec<Title>, limit: usize, allow_anime: bool) -> Vec<Title> {
     let watched = crate::storage::watched::store();
+    let today = crate::tmdb::today();
     let mut seen: HashSet<(u64, MediaKind)> = HashSet::new();
     let mut scored: Vec<(f32, Title)> = Vec::new();
 
     for title in titles {
         if !seen.insert((title.id, title.kind)) {
+            continue;
+        }
+        // TMDb's trending and popularity lists are full of films that are
+        // still months away; nothing unreleased ever reaches a page (D67).
+        if !title.is_released(&today) {
             continue;
         }
         if watched.has_title(title.id, title.kind) {
@@ -112,9 +118,14 @@ pub fn rank_for(titles: Vec<Title>, limit: usize, allow_anime: bool) -> Vec<Titl
     picked
 }
 
-/// Everything on a shelf, minus anime, so the Home rows stay mixed.
-pub fn without_anime(titles: Vec<Title>) -> Vec<Title> {
-    let mut kept: Vec<Title> = titles.into_iter().filter(|title| !is_anime(title)).collect();
+/// Everything on a Home shelf: only titles that are actually out, and no
+/// anime, so the rows stay mixed and every card can be watched today.
+pub fn shelf_titles(titles: Vec<Title>) -> Vec<Title> {
+    let today = crate::tmdb::today();
+    let mut kept: Vec<Title> = titles
+        .into_iter()
+        .filter(|title| title.is_released(&today) && !is_anime(title))
+        .collect();
     kept.shrink_to_fit();
     kept
 }
@@ -163,7 +174,17 @@ mod tests {
             original_language: "en".to_string(),
             genre_ids: vec![genre],
             certification: None,
+            release_date: Some(format!("{year}-05-01")),
         }
+    }
+
+    #[test]
+    fn unreleased_titles_are_dropped() {
+        let mut future = title(1, 9.0, 2026, 900.0, 18);
+        future.release_date = Some("2999-01-01".to_string());
+        let ranked = rank(vec![future, title(2, 7.0, 2024, 20.0, 18)], 4);
+        assert_eq!(ranked.len(), 1);
+        assert_eq!(ranked[0].id, 2);
     }
 
     #[test]

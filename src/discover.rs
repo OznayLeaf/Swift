@@ -656,6 +656,17 @@ fn discover_params(
         params.push(("vote_count.gte".into(), "100".into()));
     }
 
+    // Nothing unreleased. TMDb's popularity lists happily lead with films that
+    // open next year, so the ceiling goes on every query that does not already
+    // pin a year (D67).
+    if filters.year == 0 {
+        let key = match kind {
+            MediaKind::Movie => "primary_release_date.lte",
+            MediaKind::Tv => "first_air_date.lte",
+        };
+        params.push((key.into(), crate::tmdb::today()));
+    }
+
     if let Some(genre) = genre_id {
         params.push(("with_genres".into(), genre.to_string()));
     }

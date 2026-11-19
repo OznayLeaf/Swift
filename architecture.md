@@ -111,6 +111,7 @@ struct Title {
     backdrop_path: Option<String>,
     rating: f32,             // TMDb vote_average
     certification: Option<String>, // "PG-13", "TV-MA", ...
+    release_date: Option<String>,  // ISO; titles after today never reach a page
     genres: Vec<String>,
     runtime_min: Option<u32>,
 }

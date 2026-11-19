@@ -64,9 +64,21 @@ pub struct Title {
     /// ISO code from TMDb. "ja" animation is anime, which Discover keeps rare.
     pub original_language: String,
     pub certification: Option<String>,
+    /// ISO `YYYY-MM-DD` from TMDb when the entry carries one. Every list drops
+    /// titles whose date is still in the future (D67).
+    pub release_date: Option<String>,
 }
 
 impl Title {
+    /// True when the title is already out, or when TMDb gives no date at all.
+    /// TMDb dates are ISO, so they order correctly as plain strings.
+    pub fn is_released(&self, today: &str) -> bool {
+        match self.release_date.as_deref() {
+            Some(date) if date.len() >= 10 => &date[..10] <= today,
+            _ => true,
+        }
+    }
+
     /// "2006 · 7.9" — the one metadata line every card and hero shares.
     pub fn meta_line(&self) -> String {
         let mut parts: Vec<String> = Vec::new();

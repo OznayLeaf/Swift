@@ -40,12 +40,19 @@ export global Theme {
     // Typography
     out property <length> font-large-title: 34px;
     out property <length> font-title: 22px;
+    // Section headings above a shelf or a settings group.
+    out property <length> font-section: 20px;
     out property <length> font-body: 16px;
     out property <length> font-caption: 13px;
     out property <length> font-micro: 11px;
     out property <int> weight-bold: 700;
     out property <int> weight-semibold: 600;
     out property <int> weight-regular: 400;
+
+    // Every primary action is the same pill height, everywhere.
+    out property <length> pill-height: 48px;
+    // The round icon controls that sit beside a page title.
+    out property <length> control: 46px;
 
     // Motion
     out property <duration> motion-fast: animations ? 160ms : 0ms;

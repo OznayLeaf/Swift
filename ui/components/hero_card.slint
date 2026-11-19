@@ -37,11 +37,12 @@ export component HeroCard inherits Rectangle {
     }
 
     // Backdrop treatment: solid at the bottom so every glyph sits on the card
-    // colour, never on busy artwork.
+    // colour, never on busy artwork. The scrim starts early enough that the
+    // overview keeps its contrast over a bright frame.
     Rectangle {
         width: 100%;
         height: 100%;
-        background: @linear-gradient(180deg, transparent 18%, #0A0A0C 92%);
+        background: @linear-gradient(180deg, #0A0A0C00 6%, #0A0A0C99 46%, #0A0A0C 82%);
     }
 
     // Tapping the artwork opens the title. It sits under the button, and later
@@ -57,7 +58,7 @@ export component HeroCard inherits Rectangle {
         padding-left: Theme.space-4;
         padding-right: Theme.space-4;
         padding-bottom: Theme.space-4;
-        spacing: 7px;
+        spacing: Theme.space-2;
         opacity: root.fade;
 
         Text {
@@ -76,6 +77,15 @@ export component HeroCard inherits Rectangle {
             overflow: elide;
         }
 
+        // Year · rating, the same metadata line every card and the detail
+        // header use. It was missing from the banner.
+        if root.data.meta != "" : Text {
+            text: root.data.meta;
+            color: Theme.text-secondary;
+            font-size: Theme.font-caption;
+            font-weight: Theme.weight-semibold;
+        }
+
         Text {
             text: root.data.overview;
             color: Theme.text-secondary;
@@ -86,13 +96,13 @@ export component HeroCard inherits Rectangle {
         }
 
         Rectangle {
-            height: 6px;
+            height: 2px;
             background: transparent;
         }
 
         pill := Rectangle {
             width: 148px;
-            height: 46px;
+            height: Theme.pill-height;
             border-radius: Theme.radius-button;
             background: pill-touch.pressed ? #D9D9DE : #FFFFFF;
 

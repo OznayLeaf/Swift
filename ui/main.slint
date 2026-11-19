@@ -301,6 +301,16 @@ export component MainWindow inherits Window {
 
     }
 
+    // Content that scrolls under the floating pill fades into the canvas here
+    // instead of being sliced by it. No TouchArea, so it only paints.
+    if !(root.detail-open || root.player-open) : Rectangle {
+        x: 0;
+        y: root.height - self.height;
+        width: 100%;
+        height: 132px + Theme.safe-bottom;
+        background: @linear-gradient(180deg, #0A0A0C00 0%, #0A0A0CD9 58%, #0A0A0CF7 100%);
+    }
+
     // Floating glass pill: it hovers over the content instead of owning a solid
     // strip at the bottom of the window. Hidden while a full-screen page covers
     // the tabs, since those pages are transparent and would show it through.

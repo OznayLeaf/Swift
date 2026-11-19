@@ -232,6 +232,21 @@ export component DiscoverPage inherits Rectangle {
         spacing: Theme.space-4;
         padding-top: Theme.safe-top + Theme.space-3;
 
+        // Every page opens with the same large title at the same offset.
+        HorizontalLayout {
+            padding-left: Theme.safe-left + Theme.space-4;
+            padding-right: Theme.safe-right + Theme.space-4;
+            height: 48px;
+
+            Text {
+                text: "Discover";
+                color: Theme.text-primary;
+                font-size: Theme.font-large-title;
+                font-weight: Theme.weight-bold;
+                vertical-alignment: center;
+            }
+        }
+
         // Filter button, then the search field.
         HorizontalLayout {
             padding-left: Theme.safe-left + Theme.space-4;
@@ -240,9 +255,9 @@ export component DiscoverPage inherits Rectangle {
             spacing: Theme.space-2;
 
             filter-button := Rectangle {
-                width: 46px;
-                height: 46px;
-                border-radius: 23px;
+                width: Theme.control;
+                height: Theme.control;
+                border-radius: Theme.control / 2;
                 background: root.filter-count > 0 ? #FFFFFF : Theme.surface;
 
                 LineIcon {
@@ -272,8 +287,8 @@ export component DiscoverPage inherits Rectangle {
 
             Rectangle {
                 horizontal-stretch: 1;
-                height: 46px;
-                border-radius: 23px;
+                height: Theme.control;
+                border-radius: Theme.control / 2;
                 background: Theme.surface;
                 border-width: search-input.has-focus ? 1px : 0px;
                 border-color: #FFFFFF3D;

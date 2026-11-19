@@ -260,11 +260,11 @@ export component DetailPage inherits Rectangle {
                 // Play + Save, the two pills from the reference.
                 HorizontalLayout {
                     spacing: Theme.space-3;
-                    height: 52px;
+                    height: Theme.pill-height;
 
                     play := Rectangle {
                         horizontal-stretch: 1;
-                        height: 50px;
+                        height: Theme.pill-height;
                         border-radius: Theme.radius-pill;
                         background: play-touch.pressed ? #D9D9DE : #FFFFFF;
 
@@ -288,7 +288,7 @@ export component DetailPage inherits Rectangle {
 
                     save := Rectangle {
                         width: 140px;
-                        height: 50px;
+                        height: Theme.pill-height;
                         border-radius: Theme.radius-pill;
                         background: Theme.surface-elevated;
 
@@ -433,7 +433,7 @@ export component DetailPage inherits Rectangle {
                             vertical-alignment: center;
                         }
                         Text {
-                            text: root.detail.meta;
+                            text: root.detail.released == "" ? "\u{2014}" : root.detail.released;
                             color: Theme.text-primary;
                             font-size: Theme.font-caption;
                             vertical-alignment: center;

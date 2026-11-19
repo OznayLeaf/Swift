@@ -197,6 +197,7 @@ fn detail_data(detail: &Detail, backdrop: Image, blur: Image) -> DetailData {
         kind: detail.kind.code(),
         title: detail.name.as_str().into(),
         meta: meta.join(" \u{b7} ").into(),
+        released: format_date(detail.release_date.as_deref()).into(),
         certification: detail.certification.clone().unwrap_or_default().into(),
         overview: detail.overview.as_str().into(),
         genres: detail.genre_line().into(),
@@ -208,6 +209,28 @@ fn detail_data(detail: &Detail, backdrop: Image, blur: Image) -> DetailData {
             SharedString::new()
         },
     }
+}
+
+/// `2026-07-31` → `31 Jul 2026`. Anything unparseable is an empty string, so
+/// the page shows a dash instead of a mangled date.
+fn format_date(date: Option<&str>) -> String {
+    const MONTHS: [&str; 12] = [
+        "Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec",
+    ];
+    let Some(date) = date else {
+        return String::new();
+    };
+    let mut parts = date.split('-');
+    let (Some(year), Some(month), Some(day)) = (parts.next(), parts.next(), parts.next()) else {
+        return String::new();
+    };
+    let (Ok(month), Ok(day)) = (month.parse::<usize>(), day.parse::<u32>()) else {
+        return String::new();
+    };
+    let Some(name) = MONTHS.get(month.saturating_sub(1)) else {
+        return String::new();
+    };
+    format!("{day} {name} {year}")
 }
 
 fn format_duration(minutes: u32) -> String {

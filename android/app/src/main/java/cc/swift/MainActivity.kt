@@ -50,6 +50,12 @@ class MainActivity : NativeActivity() {
     override fun onResume() {
         super.onResume()
         publishMetricsInsets()
+        // Repaint the whole surface once the window has its final size, and
+        // again after the first frames have landed. Slint repaints only what
+        // changed, so a frame painted for a stale surface geometry would
+        // otherwise stay on screen as garbled text and artwork.
+        window.decorView.postDelayed({ nativeRepaint() }, 120)
+        window.decorView.postDelayed({ nativeRepaint() }, 900)
     }
 
     override fun onStop() {
@@ -159,6 +165,9 @@ class MainActivity : NativeActivity() {
 
     /** Implemented in Rust (src/player/mod.rs); keeps the player bridge reachable. */
     private external fun nativeInitPlayer(bridge: PlayerBridge)
+
+    /** Implemented in Rust (src/app.rs); repaints the whole Slint surface. */
+    private external fun nativeRepaint()
 
     companion object {
         private const val TAG = "Swift"

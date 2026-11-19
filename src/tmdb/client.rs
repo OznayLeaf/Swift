@@ -137,6 +137,7 @@ impl RawItem {
             .release_date
             .or(self.first_air_date)
             .unwrap_or_default();
+        let date = date.trim();
         let year = date
             .split('-')
             .next()
@@ -159,6 +160,7 @@ impl RawItem {
             original_language: self.original_language,
             genre_ids: self.genre_ids,
             certification: None,
+            release_date: (date.len() >= 10).then(|| date.to_string()),
         }
     }
 }
@@ -402,6 +404,8 @@ pub struct Detail {
     pub kind: MediaKind,
     pub name: String,
     pub year: Option<u16>,
+    /// ISO `YYYY-MM-DD`, shown on the detail page's About tab.
+    pub release_date: Option<String>,
     pub overview: String,
     pub poster_path: Option<String>,
     pub backdrop_path: Option<String>,
@@ -430,6 +434,7 @@ impl Detail {
             original_language: String::new(),
             genre_ids: Vec::new(),
             certification: self.certification.clone(),
+            release_date: self.release_date.clone(),
         }
     }
 
@@ -597,6 +602,11 @@ fn parse_detail(body: &str, kind: MediaKind, id: u64) -> Result<Detail, Error> {
             .or(raw.name)
             .unwrap_or_else(|| "Untitled".to_string()),
         year: year_of(raw.release_date.as_deref().or(raw.first_air_date.as_deref())),
+        release_date: raw
+            .release_date
+            .or(raw.first_air_date)
+            .map(|date| date.trim().to_string())
+            .filter(|date| date.len() >= 10),
         overview: raw.overview,
         poster_path: raw.poster_path,
         backdrop_path: raw.backdrop_path,

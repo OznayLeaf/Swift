@@ -15,6 +15,11 @@ use crate::{CatalogRow, MainWindow, Poster};
 const ROW_LIMIT: usize = 14;
 const HEADING: &str = "Continue Watching";
 
+/// How much of a title has to play before it is worth resuming. The player
+/// starts persisting at this point, so the row appears for anything that was
+/// actually watched — ten seconds used to hide a short look completely (D67).
+pub const MIN_RESUME_MS: u64 = 3_000;
+
 fn rows() -> &'static Mutex<Vec<Entry>> {
     static ROWS: OnceLock<Mutex<Vec<Entry>>> = OnceLock::new();
     ROWS.get_or_init(|| Mutex::new(Vec::new()))
@@ -22,7 +27,7 @@ fn rows() -> &'static Mutex<Vec<Entry>> {
 
 /// Entries worth showing: past the opening seconds, not yet finished.
 fn resumable(entry: &Entry) -> bool {
-    entry.position_ms >= 10_000 && entry.fraction() < 0.95 && entry.duration_ms > 0
+    entry.position_ms >= MIN_RESUME_MS && entry.fraction() < 0.95 && entry.duration_ms > 0
 }
 
 pub fn start(ui: &MainWindow) {

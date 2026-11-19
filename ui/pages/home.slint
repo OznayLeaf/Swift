@@ -76,12 +76,14 @@ export component HomePage inherits Rectangle {
                     horizontal-stretch: 1;
                 }
 
+                // The same 46px round control Discover uses for filters, so
+                // the two top-right pages line up.
                 Rectangle {
-                    width: 42px;
-                    height: 42px;
-                    border-radius: 21px;
+                    width: Theme.control;
+                    height: Theme.control;
+                    border-radius: Theme.control / 2;
                     background: search-touch.pressed ? Theme.surface-elevated : Theme.surface;
-                    y: 2px;
+                    y: (48px - self.height) / 2;
 
                     animate background { duration: Theme.motion-fast; easing: ease-out; }
 

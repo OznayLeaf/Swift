@@ -12,6 +12,12 @@ use tokio::runtime::Runtime;
 use crate::MainWindow;
 
 static RUNTIME: OnceLock<Runtime> = OnceLock::new();
+/// The live window, for the few JNI callbacks that only need to nudge it.
+static UI: OnceLock<slint::Weak<MainWindow>> = OnceLock::new();
+
+pub fn ui() -> Option<slint::Weak<MainWindow>> {
+    UI.get().cloned()
+}
 
 pub fn runtime() -> &'static Runtime {
     RUNTIME.get_or_init(|| {
@@ -25,6 +31,7 @@ pub fn runtime() -> &'static Runtime {
 }
 
 pub fn start(ui: &MainWindow) {
+    let _ = UI.set(ui.as_weak());
     crate::services::init();
 
     let weak = ui.as_weak();
@@ -40,4 +47,21 @@ pub fn start(ui: &MainWindow) {
     crate::continue_watching::start(ui);
     crate::continue_watching::refresh(&ui.as_weak());
     crate::library::start(ui);
+}
+
+/// Called by `MainActivity` once the window has settled (and on every resume).
+///
+/// Slint repaints only the parts that changed. If the surface was first shown
+/// at a different geometry than it ends up with, the untouched regions keep the
+/// frame painted for the old one, which showed up as garbled text and artwork
+/// after a relaunch. Asking for a redraw repaints the whole surface (D67).
+#[no_mangle]
+pub extern "system" fn Java_cc_swift_MainActivity_nativeRepaint(
+    _env: jni::JNIEnv,
+    _class: jni::objects::JClass,
+) {
+    let Some(weak) = ui() else { return };
+    let _ = weak.upgrade_in_event_loop(|ui| {
+        ui.window().request_redraw();
+    });
 }

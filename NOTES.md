@@ -529,6 +529,33 @@ because every page changed shape.
   frames are exact multiples of their 62px rows, its list is clipped in its own frame and Close sits
   outside the layout and is declared last so rows can never take its taps. The dim backdrop only
   covers the strip above the sheet, so the nav pill stays reachable while it closes.
+- **D67 — nothing unreleased, a Continue Watching that shows up, and a repaint after a relaunch.**
+  *Unreleased* titles were coming from TMDb's trending and popularity lists, which lead with films
+  that are months away. `Title` now carries TMDb's `release_date`, `tmdb::today()` formats today's
+  UTC date without a date crate, and three layers apply it: `recommend::rank_for` drops any title
+  dated after today (so trending, search and every ranked page are covered), `recommend::shelf_titles`
+  does the same for Home's shelves (renamed from `without_anime`, which it still does), and the hero
+  plus the discover queries add `primary_release_date.lte` / `first_air_date.lte = today` so TMDb
+  itself stops returning them and pages stay full. A title with no date is kept — TMDb omits it for
+  plenty of catalogue entries.
+  *Continue Watching* never appeared for a short watch: the player persisted from 3 s but
+  `continue_watching::resumable` required 10 s, so the log read `continue watching: 0 of 1 entries`.
+  Both now share `MIN_RESUME_MS = 3_000`, and the row appears the moment there is a position worth
+  resuming.
+  *Garbled text and artwork after a relaunch* is Slint's partial rendering: it repaints only what
+  changed, so a frame painted for a surface geometry the window no longer has stays on screen. The
+  activity now asks Rust for a full-window `request_redraw()` 120 ms and 900 ms after every resume
+  (`MainActivity.nativeRepaint` → `app::nativeRepaint`), which repaints the whole surface once the
+  window has settled. It could not be reproduced on the emulator (rotation, backgrounding and cold
+  relaunches all rendered correctly), so this is a mitigation, not a confirmed fix for the exact
+  trigger the phone hit.
+  *UI*: Discover opens on the same 34 px page title as Home and Settings; the round controls (Home
+  search, Discover filter) are one `Theme.control` (46 px) and every primary pill one
+  `Theme.pill-height` (48 px); the hero card gained the year · rating line it was missing, a stronger
+  scrim and the same 8 px rhythm; the About tab's "Released" row shows the real date ("23 Sep 2008")
+  instead of repeating the header meta; content scrolling under the nav pill fades into a bottom
+  scrim instead of being sliced by it, the pill is more opaque, and the Android window background
+  matches `Theme.bg`.
 - **D66 — consistency pass, faster art, a smarter Discover.**
   *Episode rows* drop the frost: the still is sharp, the card is the same `Theme.surface` panel and
   hairline as every other list row, and it brightens while held. *Detail* now lifts into place and
@@ -581,11 +608,19 @@ because every page changed shape.
 | Filter sheet | Opaque black panel from the sheet's top to the bottom of the screen, options and buttons above the nav pill, opening noticeably quicker |
 | Discover | Grid is ranked and mixed; `discover reload` pages itself as the grid nears its end |
 | Banner | Swiping the hero strip follows the finger and lands on the next slide; the backdrop behind it dissolves instead of cutting |
+| Unreleased | `avengers` lists Endgame and Infinity War but not *Avengers: Doomsday*; `doomsday` returns only released titles; the hero and shelves carry no future release |
+| Continue Watching | Play 14 s of *Spider-Man: Brand New Day*, back out, and the Home row appears with its poster and "2 h 24 min left" (`continue watching: 1 of 1 entries`) |
+| Relaunch | Cold relaunch, background + reopen and a portrait/landscape round trip all render text and artwork correctly |
+| Alignment | Discover's title sits on the same baseline as Home's and Settings'; the 46 px search and filter circles line up; Play/Save/Watch Now are all 48 px tall |
+| About | *The Mentalist* About tab reads `Released 23 Sep 2008` instead of repeating `2008 · 8.4` |
 
 ### Known gaps
 
 - The mature filter reads IMDb's parents guide, which is user-contributed and sometimes unrated; an
-  unreleased or unrated title is kept, because blocking every unknown would empty the catalogue.
+  unrated title is kept, because blocking every unknown would empty the catalogue.
+- The relaunch corruption was not reproduced on the emulator, so the full-repaint nudge is a
+  mitigation: it fixes the *symptom* path (a frame left over from a stale surface) rather than a
+  confirmed root cause in the renderer.
 - The Quality ladder can only be checked against what the source declares: this test stream carries just
   `video=720,480`, so 1080p and 1440p are listed when a source has them but were not seen on this one.
 - The filter sheet's spring speed and the backdrop dissolve were checked by eye, not measured frame by

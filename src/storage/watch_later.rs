@@ -60,6 +60,7 @@ impl Entry {
             original_language: String::new(),
             genre_ids: Vec::new(),
             certification: None,
+            release_date: None,
         }
     }
 }

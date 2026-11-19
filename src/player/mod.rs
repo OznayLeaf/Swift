@@ -693,7 +693,7 @@ fn save_progress(force: bool) {
             log::info!("finished {} at {}%", target.name, (fraction * 100.0) as u32);
             *finished = Some(key);
         }
-    } else if position > 3_000 {
+    } else if position >= crate::continue_watching::MIN_RESUME_MS {
         *finished = None;
         progress().save(target.entry(position, duration));
     }

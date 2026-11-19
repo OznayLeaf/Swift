@@ -295,13 +295,24 @@ fn set_error(ui: &Weak<MainWindow>, message: &str) {
 /// The featured slides: popularity-ranked, always capped at PG-13 / TV-14 so
 /// the banner never shows adult material, whatever the mature filter says.
 fn hero_requests() -> Vec<ListRequest> {
+    let today = crate::tmdb::today();
     let mut requests = Vec::new();
     for kind in [MediaKind::Movie, MediaKind::Tv] {
         let mut params = vec![("sort_by".to_string(), "popularity.desc".to_string())];
         params.extend(certificate_params(kind));
+        // Popularity alone puts next year's blockbusters in the banner.
+        params.push((release_ceiling(kind).to_string(), today.clone()));
         requests.push(discover_request(kind, params));
     }
     requests
+}
+
+/// The TMDb parameter that caps a list at titles already out.
+fn release_ceiling(kind: MediaKind) -> &'static str {
+    match kind {
+        MediaKind::Movie => "primary_release_date.lte",
+        MediaKind::Tv => "first_air_date.lte",
+    }
 }
 
 /// Re-asks TMDb for every shelf, e.g. after the mature filter changed.
@@ -346,7 +357,10 @@ fn load(ui: Weak<MainWindow>) {
                     slides.push(title.clone());
                 }
             }
-            slides.retain(|title| title.backdrop_path.is_some());
+            let today = crate::tmdb::today();
+            slides.retain(|title| {
+                title.backdrop_path.is_some() && title.is_released(&today)
+            });
             slides.truncate(HERO_COUNT);
             if slides.is_empty() {
                 return;
@@ -439,8 +453,9 @@ fn load(ui: Weak<MainWindow>) {
             if mature {
                 titles = crate::mature::filter(client.clone(), titles).await;
             }
-            // Shelves stay mixed: anime is Discover's problem, not Home's.
-            titles = crate::recommend::without_anime(titles);
+            // Shelves stay mixed and watchable: anime is Discover's problem,
+            // and nothing still in cinemas-free-future belongs here.
+            titles = crate::recommend::shelf_titles(titles);
             let titles_for_ui = titles.clone();
             let ui_for_ui = ui.clone();
             let _ = ui.upgrade_in_event_loop(move |ui| {
