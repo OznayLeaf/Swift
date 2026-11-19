@@ -242,9 +242,9 @@ fn load_backdrop(ui: &MainWindow, path: String, as_header: bool) {
                     } else {
                         ui.get_detail().backdrop.clone()
                     };
-                    // The page paints this behind its own content, so the
-                    // sections sit on the title's colour rather than on black.
-                    let blur = decoded.blurred(96).to_slint_image();
+                    // The page is plain black below the header (D63), so no
+                    // blurred copy of the artwork is needed behind it.
+                    let blur = Image::default();
                     STATE.with(|state| {
                         let state = state.borrow();
                         let Some(detail) = state.detail.as_ref() else {

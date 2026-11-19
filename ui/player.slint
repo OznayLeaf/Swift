@@ -143,7 +143,9 @@ export component PlayerPage inherits Rectangle {
         y: 0;
         width: 100%;
         height: root.top-bar + Theme.safe-top;
-        background: #0A0A0C;
+        // No plate behind the controls: the picture runs edge to edge and only
+        // the buttons themselves paint (D63).
+        background: transparent;
 
         HorizontalLayout {
             y: Theme.safe-top;
@@ -200,11 +202,11 @@ export component PlayerPage inherits Rectangle {
         y: root.height - self.height;
         width: 100%;
         height: root.bottom-bar + Theme.safe-bottom;
-        background: #0A0A0C;
+        background: transparent;
 
         // The transport cluster is centred on the window, so the play button
         // sits on the same axis as the artwork above it.
-        property <length> cluster: root.compact ? 132px : 172px;
+        property <length> cluster: root.compact ? 120px : 172px;
 
         Text {
             x: Theme.safe-left + Theme.space-4;
@@ -262,11 +264,13 @@ export component PlayerPage inherits Rectangle {
             box: 36px;
             glyph: 16px;
             active: root.aspect != 0;
+            // Fit is a plain square; crop is one diagonal opened at both ends;
+            // stretch is the same idea horizontally.
             commands: root.aspect == 0
-                ? "M3 5 h18 v14 h-18 Z M5 9 h14 v6 h-14 Z"
+                ? "M5 5 H19 V19 H5 Z"
                 : root.aspect == 1
-                ? "M8 3 h8 M8 21 h8 M3 8 v8 M21 8 v8 M8 3 L3 8 M16 3 L21 8 M3 16 L8 21 M21 16 L16 21"
-                : "M4 12 h16 M4 12 l4 -4 M4 12 l4 4 M20 12 l-4 -4 M20 12 l-4 4";
+                ? "M4 4 L10 10 M4 4 V9 M4 4 H9 M20 20 L14 14 M20 20 V15 M20 20 H15"
+                : "M3 12 H21 M3 12 L8 7 M3 12 L8 17 M21 12 L16 7 M21 12 L16 17";
             clicked => { root.cycle-aspect(); }
         }
 
@@ -315,16 +319,16 @@ export component PlayerPage inherits Rectangle {
         // Menus row. In landscape it moves to the bottom-left so the transport
         // keeps the centre.
         HorizontalLayout {
-            y: root.compact ? 46px : 114px;
+            y: root.compact ? 47px : 114px;
             x: Theme.safe-left + Theme.space-4;
             width: root.width - Theme.safe-left - Theme.safe-right - Theme.space-4 * 2;
-            height: root.compact ? 34px : 38px;
+            height: root.compact ? 30px : 38px;
             spacing: Theme.space-2;
 
             menu-audio := Rectangle {
-                width: 84px;
-                height: 38px;
-                border-radius: 19px;
+                width: root.compact ? 70px : 84px;
+                height: root.compact ? 30px : 38px;
+                border-radius: self.height / 2;
                 background: root.menu == 3 || root.audio > 0 ? #FFFFFF26 : #FFFFFF14;
                 border-width: 1px;
                 border-color: #FFFFFF1F;
@@ -332,7 +336,7 @@ export component PlayerPage inherits Rectangle {
                 Text {
                     text: root.audio-label;
                     color: #FFFFFF;
-                    font-size: Theme.font-micro;
+                    font-size: root.compact ? 10px : Theme.font-micro;
                     font-weight: Theme.weight-semibold;
                     width: 100%;
                     height: 100%;
@@ -349,9 +353,9 @@ export component PlayerPage inherits Rectangle {
             }
 
             menu-subs := Rectangle {
-                width: 86px;
-                height: 38px;
-                border-radius: 19px;
+                width: root.compact ? 74px : 86px;
+                height: root.compact ? 30px : 38px;
+                border-radius: self.height / 2;
                 background: root.menu == 1 || root.subtitle > 0 ? #FFFFFF26 : #FFFFFF14;
                 border-width: 1px;
                 border-color: #FFFFFF1F;
@@ -359,7 +363,7 @@ export component PlayerPage inherits Rectangle {
                 Text {
                     text: root.subtitle-label;
                     color: #FFFFFF;
-                    font-size: Theme.font-micro;
+                    font-size: root.compact ? 10px : Theme.font-micro;
                     font-weight: Theme.weight-semibold;
                     width: 100%;
                     height: 100%;
@@ -376,9 +380,9 @@ export component PlayerPage inherits Rectangle {
             }
 
             menu-quality := Rectangle {
-                width: 80px;
-                height: 38px;
-                border-radius: 19px;
+                width: root.compact ? 66px : 80px;
+                height: root.compact ? 30px : 38px;
+                border-radius: self.height / 2;
                 background: root.menu == 2 || root.quality > 0 ? #FFFFFF26 : #FFFFFF14;
                 border-width: 1px;
                 border-color: #FFFFFF1F;
@@ -386,7 +390,7 @@ export component PlayerPage inherits Rectangle {
                 Text {
                     text: "Quality";
                     color: #FFFFFF;
-                    font-size: Theme.font-micro;
+                    font-size: root.compact ? 10px : Theme.font-micro;
                     font-weight: Theme.weight-semibold;
                     width: 100%;
                     height: 100%;
@@ -403,15 +407,15 @@ export component PlayerPage inherits Rectangle {
             }
 
             if root.has-next : Rectangle {
-                width: 72px;
-                height: 38px;
-                border-radius: 19px;
+                width: root.compact ? 54px : 72px;
+                height: root.compact ? 30px : 38px;
+                border-radius: self.height / 2;
                 background: #FFFFFF;
 
                 Text {
                     text: "Next";
                     color: #000000;
-                    font-size: Theme.font-micro;
+                    font-size: root.compact ? 10px : Theme.font-micro;
                     font-weight: Theme.weight-semibold;
                     width: 100%;
                     height: 100%;
@@ -439,6 +443,17 @@ export component PlayerPage inherits Rectangle {
     property <float> sheet: 0;
     property <float> sheet-target: root.menu == 0 ? 0 : 1;
     property <float> sheet-velocity: 0;
+    // The panel outlives the menu value so it can slide away instead of
+    // vanishing: `sheet-menu` keeps its content while `menu` is already 0.
+    property <bool> sheet-shown: false;
+    property <int> sheet-menu: 0;
+
+    changed menu => {
+        if (root.menu != 0) {
+            root.sheet-menu = root.menu;
+            root.sheet-shown = true;
+        }
+    }
 
     // Runs only while it is still travelling, so it needs no start flag.
     Timer {
@@ -451,16 +466,19 @@ export component PlayerPage inherits Rectangle {
             if Math.abs(root.sheet-target - root.sheet) < 0.002 && Math.abs(root.sheet-velocity) < 0.02 {
                 root.sheet = root.sheet-target;
                 root.sheet-velocity = 0;
+                if (root.sheet-target == 0) {
+                    root.sheet-shown = false;
+                }
             }
         }
     }
 
-    if root.menu != 0 : Rectangle {
+    if root.sheet-shown : Rectangle {
         y: root.height - self.height + (1 - root.sheet) * 90px;
         width: 100%;
         // Sized by the option count, then carried down to the screen's edge so
         // the panel is a backdrop rather than a floating card.
-        height: (root.menu == 1 ? root.subtitle-labels.length : root.menu == 3 ? root.audio-labels.length : root.quality-labels.length) * 46px + 66px + root.bottom-bar + Theme.safe-bottom;
+        height: (root.sheet-menu == 1 ? root.subtitle-labels.length : root.sheet-menu == 3 ? root.audio-labels.length : root.quality-labels.length) * 46px + 66px + root.bottom-bar + Theme.safe-bottom;
         border-radius: 22px;
         background: #000000E6;
         border-width: 1px;
@@ -474,7 +492,7 @@ export component PlayerPage inherits Rectangle {
             spacing: 2px;
 
             Text {
-                text: root.menu == 1 ? "Subtitles" : root.menu == 3 ? "Audio language" : "Quality";
+                text: root.sheet-menu == 1 ? "Subtitles" : root.sheet-menu == 3 ? "Audio language" : "Quality";
                 color: Theme.text-secondary;
                 font-size: Theme.font-micro;
                 font-weight: Theme.weight-semibold;
@@ -482,7 +500,7 @@ export component PlayerPage inherits Rectangle {
                 vertical-alignment: center;
             }
 
-            if root.menu == 1 : VerticalLayout {
+            if root.sheet-menu == 1 : VerticalLayout {
                 spacing: 2px;
                 for label[index] in root.subtitle-labels : Rectangle {
                     width: 100%;
@@ -510,7 +528,7 @@ export component PlayerPage inherits Rectangle {
                 }
             }
 
-            if root.menu == 2 : VerticalLayout {
+            if root.sheet-menu == 2 : VerticalLayout {
                 spacing: 2px;
                 for label[index] in root.quality-labels : Rectangle {
                     width: 100%;
@@ -538,7 +556,7 @@ export component PlayerPage inherits Rectangle {
                 }
             }
 
-            if root.menu == 3 : VerticalLayout {
+            if root.sheet-menu == 3 : VerticalLayout {
                 spacing: 2px;
                 for label[index] in root.audio-labels : Rectangle {
                     width: 100%;

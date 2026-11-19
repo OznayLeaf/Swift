@@ -304,7 +304,10 @@ export component MainWindow inherits Window {
         selected(tab) => { root.current-tab = tab; }
     }
 
-    if root.detail-open : DetailPage {
+    // The detail page is opaque, so it is not drawn while a player is up: the
+    // player page is clear and the video surface sits underneath the window.
+    // It stays `detail-open`, so closing the player lands back on it.
+    if root.detail-open && !root.player-open : DetailPage {
         x: 0;
         y: 0;
         width: 100%;

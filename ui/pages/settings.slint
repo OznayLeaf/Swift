@@ -205,34 +205,44 @@ export component SettingsPage inherits Rectangle {
                     horizontal-stretch: 1;
                     height: 124px;
 
+                    // Each language row is one Rectangle whose whole area is the
+                    // hitbox. A TouchArea laid out inside the row's
+                    // HorizontalLayout got no width from the layout, so the rows
+                    // never answered a tap.
                     VerticalLayout {
-                        HorizontalLayout {
+                        Rectangle {
                             height: 62px;
-                            padding-left: Theme.space-4;
-                            padding-right: Theme.space-4;
-                            spacing: Theme.space-3;
+                            background: transparent;
 
-                            Text {
-                                text: "Audio";
-                                color: Theme.text-primary;
-                                font-size: 15px;
-                                font-weight: Theme.weight-semibold;
-                                vertical-alignment: center;
-                                horizontal-stretch: 1;
-                            }
+                            HorizontalLayout {
+                                width: 100%;
+                                height: 100%;
+                                padding-left: Theme.space-4;
+                                padding-right: Theme.space-4;
+                                spacing: Theme.space-3;
 
-                            Text {
-                                text: root.audio < root.audio-labels.length ? root.audio-labels[root.audio] : "";
-                                color: Theme.text-secondary;
-                                font-size: Theme.font-caption;
-                                vertical-alignment: center;
-                            }
+                                Text {
+                                    text: "Audio";
+                                    color: Theme.text-primary;
+                                    font-size: 15px;
+                                    font-weight: Theme.weight-semibold;
+                                    vertical-alignment: center;
+                                    horizontal-stretch: 1;
+                                }
 
-                            LineIcon {
-                                glyph: "M9 5 L16 12 L9 19";
-                                size: 14px;
-                                weight: 2px;
-                                y: (parent.height - self.height) / 2;
+                                Text {
+                                    text: root.audio < root.audio-labels.length ? root.audio-labels[root.audio] : "";
+                                    color: Theme.text-secondary;
+                                    font-size: Theme.font-caption;
+                                    vertical-alignment: center;
+                                }
+
+                                LineIcon {
+                                    glyph: "M9 5 L16 12 L9 19";
+                                    size: 14px;
+                                    weight: 2px;
+                                    y: (parent.height - self.height) / 2;
+                                }
                             }
 
                             TouchArea {
@@ -242,33 +252,39 @@ export component SettingsPage inherits Rectangle {
                             }
                         }
 
-                        HorizontalLayout {
+                        Rectangle {
                             height: 62px;
-                            padding-left: Theme.space-4;
-                            padding-right: Theme.space-4;
-                            spacing: Theme.space-3;
+                            background: transparent;
 
-                            Text {
-                                text: "Captions";
-                                color: Theme.text-primary;
-                                font-size: 15px;
-                                font-weight: Theme.weight-semibold;
-                                vertical-alignment: center;
-                                horizontal-stretch: 1;
-                            }
+                            HorizontalLayout {
+                                width: 100%;
+                                height: 100%;
+                                padding-left: Theme.space-4;
+                                padding-right: Theme.space-4;
+                                spacing: Theme.space-3;
 
-                            Text {
-                                text: root.caption < root.caption-labels.length ? root.caption-labels[root.caption] : "";
-                                color: Theme.text-secondary;
-                                font-size: Theme.font-caption;
-                                vertical-alignment: center;
-                            }
+                                Text {
+                                    text: "Captions";
+                                    color: Theme.text-primary;
+                                    font-size: 15px;
+                                    font-weight: Theme.weight-semibold;
+                                    vertical-alignment: center;
+                                    horizontal-stretch: 1;
+                                }
 
-                            LineIcon {
-                                glyph: "M9 5 L16 12 L9 19";
-                                size: 14px;
-                                weight: 2px;
-                                y: (parent.height - self.height) / 2;
+                                Text {
+                                    text: root.caption < root.caption-labels.length ? root.caption-labels[root.caption] : "";
+                                    color: Theme.text-secondary;
+                                    font-size: Theme.font-caption;
+                                    vertical-alignment: center;
+                                }
+
+                                LineIcon {
+                                    glyph: "M9 5 L16 12 L9 19";
+                                    size: 14px;
+                                    weight: 2px;
+                                    y: (parent.height - self.height) / 2;
+                                }
                             }
 
                             TouchArea {
@@ -396,11 +412,59 @@ export component SettingsPage inherits Rectangle {
         }
     }
 
-    // Language picker sheet.
-    if root.picker != 0 : Rectangle {
-        y: root.height - self.height;
+    // Language picker sheet. It springs up and back down, and it outlives the
+    // `picker` value so closing animates instead of cutting.
+    property <float> picker-sheet: 0;
+    property <float> picker-velocity: 0;
+    property <bool> picker-shown: false;
+    property <int> picker-kind: 0;
+    property <length> picker-height: min(root.height * 0.7, 560px);
+    property <float> picker-target: root.picker == 0 ? 0 : 1;
+
+    changed picker => {
+        if (root.picker != 0) {
+            root.picker-kind = root.picker;
+            root.picker-shown = true;
+        }
+    }
+
+    Timer {
+        interval: 16ms;
+        running: Math.abs(root.picker-target - root.picker-sheet) > 0.002
+            || Math.abs(root.picker-velocity) > 0.02;
+        triggered => {
+            root.picker-velocity += (270 * (root.picker-target - root.picker-sheet) - 21 * root.picker-velocity) * 0.016;
+            root.picker-sheet += root.picker-velocity * 0.016;
+            if Math.abs(root.picker-target - root.picker-sheet) < 0.002 && Math.abs(root.picker-velocity) < 0.02 {
+                root.picker-sheet = root.picker-target;
+                root.picker-velocity = 0;
+                if (root.picker-target == 0) {
+                    root.picker-shown = false;
+                }
+            }
+        }
+    }
+
+    // Tapping the page outside the sheet closes it.
+    if root.picker-shown : Rectangle {
+        x: 0;
+        y: 0;
         width: 100%;
-        height: min(parent.height * 0.7, 560px);
+        height: 100%;
+        background: #000000;
+        opacity: min(0.45, 0.45 * root.picker-sheet);
+
+        TouchArea {
+            width: 100%;
+            height: 100%;
+            clicked => { root.close-picker(); }
+        }
+    }
+
+    if root.picker-shown : Rectangle {
+        y: root.height - root.picker-height + (1 - root.picker-sheet) * (root.picker-height + 20px);
+        width: 100%;
+        height: root.picker-height;
         border-radius: Theme.radius-sheet;
         // Glass: the blurred page backdrop reads through the sheet.
         background: #23232BE6;
@@ -408,14 +472,19 @@ export component SettingsPage inherits Rectangle {
         border-color: #FFFFFF1F;
 
         VerticalLayout {
+            // Explicit size: as a plain child of the sheet this layout would
+            // take its preferred height, which pushed Close off the screen.
+            width: 100%;
+            height: 100%;
             padding-top: Theme.space-4;
             padding-left: Theme.space-4;
             padding-right: Theme.space-4;
-            padding-bottom: Theme.space-4 + Theme.safe-bottom;
+            // Keeps the last row and Close clear of the floating nav pill.
+            padding-bottom: Theme.space-3 + 82px + Theme.safe-bottom;
             spacing: Theme.space-2;
 
             Text {
-                text: root.picker == 1 ? "Audio language" : "Caption language";
+                text: root.picker-kind == 1 ? "Audio language" : "Caption language";
                 color: Theme.text-primary;
                 font-size: Theme.font-title;
                 font-weight: Theme.weight-bold;
@@ -423,7 +492,7 @@ export component SettingsPage inherits Rectangle {
             }
 
             Text {
-                text: root.picker == 1
+                text: root.picker-kind == 1
                     ? "The player prefers this audio track whenever the stream carries it."
                     : "Subtitles start in this language; Off leaves them off.";
                 color: Theme.text-secondary;
@@ -440,19 +509,19 @@ export component SettingsPage inherits Rectangle {
                 picker-list := VerticalLayout {
                     spacing: 2px;
 
-            for label[index] in (root.picker == 1 ? root.audio-labels : root.caption-labels) : Rectangle {
+            for label[index] in (root.picker-kind == 1 ? root.audio-labels : root.caption-labels) : Rectangle {
                 height: 50px;
                 border-radius: 12px;
-                background: index == (root.picker == 1 ? root.audio : root.caption)
+                background: index == (root.picker-kind == 1 ? root.audio : root.caption)
                     ? Theme.surface : transparent;
 
                 Text {
                     x: Theme.space-3;
                     text: label;
-                    color: index == (root.picker == 1 ? root.audio : root.caption)
+                    color: index == (root.picker-kind == 1 ? root.audio : root.caption)
                         ? Theme.accent : Theme.text-primary;
                     font-size: Theme.font-body;
-                    font-weight: index == (root.picker == 1 ? root.audio : root.caption)
+                    font-weight: index == (root.picker-kind == 1 ? root.audio : root.caption)
                         ? Theme.weight-semibold : Theme.weight-regular;
                     vertical-alignment: center;
                     width: parent.width - Theme.space-4;

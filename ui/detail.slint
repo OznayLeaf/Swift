@@ -76,31 +76,6 @@ export component DetailPage inherits Rectangle {
         triggered => { root.enter = 1; }
     }
 
-    // The title's own artwork, blurred and darkened exactly like the backdrop
-    // behind the tabs, so the sections sit on the title's colour.
-    Rectangle {
-        x: 0;
-        y: 0;
-        width: 100%;
-        height: 100%;
-        background: Theme.bg;
-
-        Image {
-            source: root.detail.blur;
-            width: 100%;
-            height: 100%;
-            image-fit: cover;
-        }
-
-        Rectangle {
-            width: 100%;
-            height: 100%;
-            // Lighter than the tabs' scrim: this layer only shows below the
-            // header, where the home backdrop is at its most visible.
-            background: @linear-gradient(180deg, #0A0A0C8F 0%, #0A0A0CC6 50%, #0A0A0CF0 100%);
-        }
-    }
-
     Flickable {
         interactive: true;
         content-width: self.width;
@@ -535,7 +510,7 @@ export component DetailPage inherits Rectangle {
                     for episode[index] in root.episodes : Rectangle {
                         height: 82px;
                         border-radius: 14px;
-                        background: #1A1A21B8;
+                        background: #1A1A21BF;
                         border-width: 1px;
                         border-color: #FFFFFF14;
                         clip: true;
@@ -574,6 +549,14 @@ export component DetailPage inherits Rectangle {
                                     width: 100%;
                                     height: 100%;
                                     image-fit: cover;
+                                }
+
+                                // The stills are bright next to the black page,
+                                // so each one carries its own shade down.
+                                Rectangle {
+                                    width: 100%;
+                                    height: 100%;
+                                    background: #00000059;
                                 }
 
                                 if episode.watched : EyeBadge {
@@ -622,7 +605,7 @@ export component DetailPage inherits Rectangle {
         y: parent.height - Theme.safe-bottom - 80px;
         height: 48px;
         border-radius: Theme.radius-pill;
-        background: #FFFFFF80;
+        background: #FFFFFFE6;
         opacity: root.toast-alpha;
 
         Text {

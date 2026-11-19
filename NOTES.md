@@ -503,6 +503,21 @@ because every page changed shape.
   button right of the lock cycles Fit → Crop → Stretch → Fit: Kotlin sizes the `SurfaceView` rect
   (`minOf` for contain, `maxOf` for cover, the window for stretch), and every open re-applies Fit, which
   is centred and never cropped.
+- **D63 — the detail page must not paint over the picture.** A `SurfaceView` without
+  `setZOrderOnTop` sits *behind* the Slint window, so anything opaque in the window hides the video.
+  Movies started from Home had no detail page underneath, but every episode starts from the show's
+  detail screen, which is opaque — so the episode played behind it and the player looked transparent.
+  The detail page is now not rendered while `player-open` (it stays open in Rust, so closing the player
+  returns to it). The player's control bars also lost their `#0A0A0C` plates: only the buttons paint.
+  Shows land in landscape with their own smaller menu pills, so Next no longer crowds the transport.
+  The save toast is now `#FFFFFFE6`, the picture-size glyph is a plain square (fit), one diagonal arrow
+  pair (crop) and one horizontal arrow pair (stretch), the detail page is plain black under its header,
+  episode rows are 25 % transparent with a `#00000059` shade on each still, and the player's menus keep
+  their panel mounted (via `sheet-shown`/`sheet-menu`) so they spring away instead of vanishing. The
+  Settings language rows are one `Rectangle` each with the `TouchArea` as a sibling of the row's layout
+  — inside the `HorizontalLayout` the touch area got no width, which is why the rows never answered —
+  and the picker sheet now springs in and out, closes on a tap outside, and sizes its content so Close
+  stays on screen.
 - **D58 — episode rows and season chips are frosted.** The detail page paints each row's own still,
   blurred at 96px in Rust, under a `#0A0A0C99` wash. The season chips are plain translucent black
   pills (`#17171ECC`) with the label centred in the pill, so the chip's rectangle is exactly the hitbox.
