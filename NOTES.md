@@ -518,6 +518,17 @@ because every page changed shape.
   — inside the `HorizontalLayout` the touch area got no width, which is why the rows never answered —
   and the picker sheet now springs in and out, closes on a tap outside, and sizes its content so Close
   stays on screen.
+- **D64 — the player is glass with a paper trail, and sheets glide.** Every player control is now
+  transparent black (`#000000A6`, `#000000D9` when active) with a white glyph, a `#FFFFFF33` hairline
+  and a drop shadow; the top and bottom bars are scrims that fade to nothing instead of plates, the
+  time label and title are opaque white, and the seek track is `#FFFFFF3D`. Both sheets keep their
+  panel mounted while `menu`/`picker` is already 0 and slide the whole panel past the bottom edge
+  (`y = height - panel-height * sheet`) with a critically damped spring, so the close is one downward
+  movement with no bounce and no vanish. The Settings picker uses the same `#000000F2` sheet as the
+  player menus and the filter panel, its rows are inset 16px like every other settings row, its card
+  frames are exact multiples of their 62px rows, its list is clipped in its own frame and Close sits
+  outside the layout and is declared last so rows can never take its taps. The dim backdrop only
+  covers the strip above the sheet, so the nav pill stays reachable while it closes.
 - **D58 — episode rows and season chips are frosted.** The detail page paints each row's own still,
   blurred at 96px in Rust, under a `#0A0A0C99` wash. The season chips are plain translucent black
   pills (`#17171ECC`) with the label centred in the pill, so the chip's rectangle is exactly the hitbox.

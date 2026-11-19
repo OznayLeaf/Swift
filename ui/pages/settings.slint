@@ -118,7 +118,9 @@ export component SettingsPage inherits Rectangle {
 
                 Card {
                     horizontal-stretch: 1;
-                    height: 132px;
+                    // Exactly two 62px rows: a taller frame left a dead strip
+                    // under the last row, which read as misaligned text.
+                    height: 124px;
 
                     VerticalLayout {
                         HorizontalLayout {
@@ -323,7 +325,7 @@ export component SettingsPage inherits Rectangle {
 
                 Card {
                     horizontal-stretch: 1;
-                    height: 66px;
+                    height: 62px;
 
                     HorizontalLayout {
                         padding-left: Theme.space-4;
@@ -372,7 +374,7 @@ export component SettingsPage inherits Rectangle {
 
                 Card {
                     horizontal-stretch: 1;
-                    height: 66px;
+                    height: 62px;
 
                     HorizontalLayout {
                         padding-left: Theme.space-4;
@@ -433,7 +435,8 @@ export component SettingsPage inherits Rectangle {
         running: Math.abs(root.picker-target - root.picker-sheet) > 0.002
             || Math.abs(root.picker-velocity) > 0.02;
         triggered => {
-            root.picker-velocity += (270 * (root.picker-target - root.picker-sheet) - 21 * root.picker-velocity) * 0.016;
+            // Critically damped, so it glides down and away without a bounce.
+            root.picker-velocity += (270 * (root.picker-target - root.picker-sheet) - 33 * root.picker-velocity) * 0.016;
             root.picker-sheet += root.picker-velocity * 0.016;
             if Math.abs(root.picker-target - root.picker-sheet) < 0.002 && Math.abs(root.picker-velocity) < 0.02 {
                 root.picker-sheet = root.picker-target;
@@ -445,12 +448,13 @@ export component SettingsPage inherits Rectangle {
         }
     }
 
-    // Tapping the page outside the sheet closes it.
+    // Tapping the page above the sheet closes it. Only that strip is covered,
+    // so a tap on the nav pill is not swallowed while the sheet slides away.
     if root.picker-shown : Rectangle {
         x: 0;
         y: 0;
         width: 100%;
-        height: 100%;
+        height: root.height - root.picker-height;
         background: #000000;
         opacity: min(0.45, 0.45 * root.picker-sheet);
 
@@ -462,14 +466,17 @@ export component SettingsPage inherits Rectangle {
     }
 
     if root.picker-shown : Rectangle {
-        y: root.height - root.picker-height + (1 - root.picker-sheet) * (root.picker-height + 20px);
+        // Full travel: the sheet leaves the screen as one movement.
+        y: root.height - root.picker-height * root.picker-sheet;
         width: 100%;
         height: root.picker-height;
         border-radius: Theme.radius-sheet;
-        // Glass: the blurred page backdrop reads through the sheet.
-        background: #23232BE6;
+        // The same sheet colour as the player menus and the filter panel.
+        background: #000000F2;
         border-width: 1px;
-        border-color: #FFFFFF1F;
+        border-color: #FFFFFF2E;
+        drop-shadow-color: #000000A6;
+        drop-shadow-blur: 32px;
 
         VerticalLayout {
             // Explicit size: as a plain child of the sheet this layout would
@@ -479,8 +486,9 @@ export component SettingsPage inherits Rectangle {
             padding-top: Theme.space-4;
             padding-left: Theme.space-4;
             padding-right: Theme.space-4;
-            // Keeps the last row and Close clear of the floating nav pill.
-            padding-bottom: Theme.space-3 + 82px + Theme.safe-bottom;
+            // Reserves the Close button, which is placed absolutely below, and
+            // keeps both clear of the floating nav pill.
+            padding-bottom: 48px + Theme.space-3 + 82px + Theme.safe-bottom;
             spacing: Theme.space-2;
 
             Text {
@@ -501,13 +509,22 @@ export component SettingsPage inherits Rectangle {
                 height: 40px;
             }
 
-            languages := Flickable {
+            // The list lives in a clipped frame: without one the last rows ran
+            // under the Close button and stole its taps.
+            Rectangle {
                 vertical-stretch: 1;
+                background: transparent;
+                clip: true;
+
+            languages := Flickable {
+                width: 100%;
+                height: 100%;
                 content-width: self.width;
                 content-height: picker-list.preferred-height;
 
                 picker-list := VerticalLayout {
                     spacing: 2px;
+                    padding-bottom: Theme.space-4;
 
             for label[index] in (root.picker-kind == 1 ? root.audio-labels : root.caption-labels) : Rectangle {
                 height: 50px;
@@ -516,7 +533,9 @@ export component SettingsPage inherits Rectangle {
                     ? Theme.surface : transparent;
 
                 Text {
-                    x: Theme.space-3;
+                    // Same 16px inset as every settings row, so the labels line
+                    // up with the page instead of sitting 4px to the left.
+                    x: Theme.space-4;
                     text: label;
                     color: index == (root.picker-kind == 1 ? root.audio : root.caption)
                         ? Theme.accent : Theme.text-primary;
@@ -524,7 +543,7 @@ export component SettingsPage inherits Rectangle {
                     font-weight: index == (root.picker-kind == 1 ? root.audio : root.caption)
                         ? Theme.weight-semibold : Theme.weight-regular;
                     vertical-alignment: center;
-                    width: parent.width - Theme.space-4;
+                    width: parent.width - Theme.space-4 * 2;
                     height: 100%;
                 }
 
@@ -536,28 +555,35 @@ export component SettingsPage inherits Rectangle {
             }
                 }
             }
+            }
 
-            close-button := Rectangle {
-                height: 48px;
-                border-radius: Theme.radius-pill;
-                background: Theme.surface;
+        }
 
-                Text {
-                    text: "Close";
-                    color: Theme.text-primary;
-                    font-size: Theme.font-body;
-                    font-weight: Theme.weight-semibold;
-                    width: 100%;
-                    height: 100%;
-                    horizontal-alignment: center;
-                    vertical-alignment: center;
-                }
+        // Outside the scrolling list and declared last, so it is the topmost
+        // element and its taps can never land on a row underneath it.
+        close-button := Rectangle {
+            x: Theme.space-4;
+            width: parent.width - Theme.space-4 * 2;
+            height: 48px;
+            y: parent.height - Theme.safe-bottom - 82px - self.height;
+            border-radius: Theme.radius-pill;
+            background: Theme.surface;
 
-                TouchArea {
-                    width: 100%;
-                    height: 100%;
-                    clicked => { root.close-picker(); }
-                }
+            Text {
+                text: "Close";
+                color: Theme.text-primary;
+                font-size: Theme.font-body;
+                font-weight: Theme.weight-semibold;
+                width: 100%;
+                height: 100%;
+                horizontal-alignment: center;
+                vertical-alignment: center;
+            }
+
+            TouchArea {
+                width: 100%;
+                height: 100%;
+                clicked => { root.close-picker(); }
             }
         }
     }

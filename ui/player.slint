@@ -13,9 +13,14 @@ component RoundButton inherits Rectangle {
     width: box;
     height: box;
     border-radius: box / 2;
-    background: accent ? #FFFFFF : (active ? Theme.accent : #FFFFFF14);
+    // Transparent black, not a grey wash: the picture behind it stays legible
+    // while the button still reads as a button (D64).
+    background: accent ? #FFFFFF : (active ? Theme.accent : #000000A6);
     border-width: accent ? 0px : 1px;
-    border-color: #FFFFFF1F;
+    border-color: #FFFFFF33;
+    drop-shadow-color: #00000080;
+    drop-shadow-blur: 10px;
+    drop-shadow-offset-y: 2px;
 
     Path {
         width: root.glyph;
@@ -48,6 +53,9 @@ component PlayButton inherits Rectangle {
     height: box;
     border-radius: box / 2;
     background: play-touch.pressed ? #D9D9DE : #FFFFFF;
+    drop-shadow-color: #00000099;
+    drop-shadow-blur: 14px;
+    drop-shadow-offset-y: 3px;
 
     if root.playing : Path {
         width: 14px;
@@ -143,9 +151,9 @@ export component PlayerPage inherits Rectangle {
         y: 0;
         width: 100%;
         height: root.top-bar + Theme.safe-top;
-        // No plate behind the controls: the picture runs edge to edge and only
-        // the buttons themselves paint (D63).
-        background: transparent;
+        // No plate behind the controls, just a scrim that fades out, so the
+        // title stays readable without a black band (D63, D64).
+        background: @linear-gradient(180deg, #000000B8 0%, #00000000 100%);
 
         HorizontalLayout {
             y: Theme.safe-top;
@@ -180,7 +188,7 @@ export component PlayerPage inherits Rectangle {
 
             Text {
                 text: root.title;
-                color: Theme.text-primary;
+                color: #FFFFFF;
                 font-size: 14px;
                 font-weight: Theme.weight-semibold;
                 vertical-alignment: center;
@@ -190,7 +198,7 @@ export component PlayerPage inherits Rectangle {
 
             if root.buffering : Text {
                 text: "Buffering";
-                color: Theme.text-secondary;
+                color: #FFFFFFCC;
                 font-size: Theme.font-micro;
                 vertical-alignment: center;
             }
@@ -202,7 +210,7 @@ export component PlayerPage inherits Rectangle {
         y: root.height - self.height;
         width: 100%;
         height: root.bottom-bar + Theme.safe-bottom;
-        background: transparent;
+        background: @linear-gradient(0deg, #000000B8 0%, #00000000 100%);
 
         // The transport cluster is centred on the window, so the play button
         // sits on the same axis as the artwork above it.
@@ -214,7 +222,7 @@ export component PlayerPage inherits Rectangle {
             width: 92px;
             height: root.compact ? 26px : 56px;
             text: root.time-label;
-            color: Theme.text-secondary;
+            color: #FFFFFFE6;
             font-size: Theme.font-micro;
             vertical-alignment: center;
             overflow: elide;
@@ -282,7 +290,7 @@ export component PlayerPage inherits Rectangle {
             width: root.width - self.x - Theme.safe-right - Theme.space-4;
             height: 4px;
             border-radius: 2px;
-            background: #3A3A44;
+            background: #FFFFFF3D;
 
             // Glides between the four ticks a second and lands on a seek
             // target in one motion instead of snapping there and back.
@@ -329,9 +337,11 @@ export component PlayerPage inherits Rectangle {
                 width: root.compact ? 70px : 84px;
                 height: root.compact ? 30px : 38px;
                 border-radius: self.height / 2;
-                background: root.menu == 3 || root.audio > 0 ? #FFFFFF26 : #FFFFFF14;
+                background: root.menu == 3 || root.audio > 0 ? #000000D9 : #000000A6;
                 border-width: 1px;
-                border-color: #FFFFFF1F;
+                border-color: #FFFFFF33;
+                drop-shadow-color: #00000080;
+                drop-shadow-blur: 8px;
 
                 Text {
                     text: root.audio-label;
@@ -356,9 +366,11 @@ export component PlayerPage inherits Rectangle {
                 width: root.compact ? 74px : 86px;
                 height: root.compact ? 30px : 38px;
                 border-radius: self.height / 2;
-                background: root.menu == 1 || root.subtitle > 0 ? #FFFFFF26 : #FFFFFF14;
+                background: root.menu == 1 || root.subtitle > 0 ? #000000D9 : #000000A6;
                 border-width: 1px;
-                border-color: #FFFFFF1F;
+                border-color: #FFFFFF33;
+                drop-shadow-color: #00000080;
+                drop-shadow-blur: 8px;
 
                 Text {
                     text: root.subtitle-label;
@@ -383,9 +395,11 @@ export component PlayerPage inherits Rectangle {
                 width: root.compact ? 66px : 80px;
                 height: root.compact ? 30px : 38px;
                 border-radius: self.height / 2;
-                background: root.menu == 2 || root.quality > 0 ? #FFFFFF26 : #FFFFFF14;
+                background: root.menu == 2 || root.quality > 0 ? #000000D9 : #000000A6;
                 border-width: 1px;
-                border-color: #FFFFFF1F;
+                border-color: #FFFFFF33;
+                drop-shadow-color: #00000080;
+                drop-shadow-blur: 8px;
 
                 Text {
                     text: "Quality";
@@ -411,6 +425,8 @@ export component PlayerPage inherits Rectangle {
                 height: root.compact ? 30px : 38px;
                 border-radius: self.height / 2;
                 background: #FFFFFF;
+                drop-shadow-color: #00000070;
+                drop-shadow-blur: 8px;
 
                 Text {
                     text: "Next";
@@ -461,7 +477,9 @@ export component PlayerPage inherits Rectangle {
         running: Math.abs(root.sheet-target - root.sheet) > 0.002
             || Math.abs(root.sheet-velocity) > 0.02;
         triggered => {
-            root.sheet-velocity += (270 * (root.sheet-target - root.sheet) - 21 * root.sheet-velocity) * 0.016;
+            // Critically damped: it arrives without the bounce that made the
+            // close look like a stutter before it vanished.
+            root.sheet-velocity += (270 * (root.sheet-target - root.sheet) - 33 * root.sheet-velocity) * 0.016;
             root.sheet += root.sheet-velocity * 0.016;
             if Math.abs(root.sheet-target - root.sheet) < 0.002 && Math.abs(root.sheet-velocity) < 0.02 {
                 root.sheet = root.sheet-target;
@@ -474,15 +492,19 @@ export component PlayerPage inherits Rectangle {
     }
 
     if root.sheet-shown : Rectangle {
-        y: root.height - self.height + (1 - root.sheet) * 90px;
+        // Slides the whole panel past the bottom edge instead of nudging it
+        // 90px and then cutting it off.
+        y: root.height - self.height * root.sheet;
         width: 100%;
         // Sized by the option count, then carried down to the screen's edge so
         // the panel is a backdrop rather than a floating card.
         height: (root.sheet-menu == 1 ? root.subtitle-labels.length : root.sheet-menu == 3 ? root.audio-labels.length : root.quality-labels.length) * 46px + 66px + root.bottom-bar + Theme.safe-bottom;
         border-radius: 22px;
-        background: #000000E6;
+        background: #000000F2;
         border-width: 1px;
-        border-color: #FFFFFF1F;
+        border-color: #FFFFFF2E;
+        drop-shadow-color: #000000A6;
+        drop-shadow-blur: 32px;
 
         VerticalLayout {
             padding-left: Theme.safe-left + Theme.space-4;
