@@ -529,6 +529,13 @@ because every page changed shape.
   frames are exact multiples of their 62px rows, its list is clipped in its own frame and Close sits
   outside the layout and is declared last so rows can never take its taps. The dim backdrop only
   covers the strip above the sheet, so the nav pill stays reachable while it closes.
+- **D68 — the Discover grid packs across page boundaries.** Filtering makes a page come back with an odd
+  number of titles almost every time (the log reads `discover page 1: 17 titles`, `page 4: 19 titles`),
+  and `append_rows` chunked each page on its own, so every page ended with a half-empty row: the same
+  blank cell in the right column, repeating at each page boundary down the grid. Appended pages now
+  fill any half row the previous page left before starting a new one, which also repairs the tap
+  mapping — `discover_open` indexes `state.titles` as `row * 2 + col`, so a gap used to shift every
+  card below it by one. The grid also asks for a full redraw once a page has landed.
 - **D67 — nothing unreleased, a Continue Watching that shows up, and a repaint after a relaunch.**
   *Unreleased* titles were coming from TMDb's trending and popularity lists, which lead with films
   that are months away. `Title` now carries TMDb's `release_date`, `tmdb::today()` formats today's
@@ -613,6 +620,7 @@ because every page changed shape.
 | Relaunch | Cold relaunch, background + reopen and a portrait/landscape round trip all render text and artwork correctly |
 | Alignment | Discover's title sits on the same baseline as Home's and Settings'; the 46 px search and filter circles line up; Play/Save/Watch Now are all 48 px tall |
 | About | *The Mentalist* About tab reads `Released 23 Sep 2008` instead of repeating `2008 · 8.4` |
+| Grid packing | Scrolling Discover across several page boundaries (`17`, `20`, `19`, `13` title pages) shows a full two-column grid with no repeating blank cell |
 
 ### Known gaps
 

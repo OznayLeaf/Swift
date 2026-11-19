@@ -425,15 +425,38 @@ fn chunk(posters: Vec<Poster>) -> ModelRc<ModelRc<Poster>> {
     ModelRc::new(VecModel::from(rows))
 }
 
-fn append_rows(ui: &MainWindow, posters: Vec<Poster>) {
+fn append_rows(ui: &MainWindow, mut posters: Vec<Poster>) {
     let outer = ui.get_discover_rows();
     let Some(model) = outer.as_any().downcast_ref::<VecModel<ModelRc<Poster>>>() else {
         ui.set_discover_rows(chunk(posters));
         return;
     };
+
+    // Filtering makes a page return an odd number of titles most of the time
+    // (19, 17, 13 …), so the previous page can end with a half-empty row.
+    // Chunking each page on its own then leaves the same blank cell in the
+    // right column at every page boundary, which reads as a hole that repeats
+    // down the grid. The new page fills any half row first (D68).
+    if !posters.is_empty() {
+        if let Some(row) = model
+            .row_count()
+            .checked_sub(1)
+            .and_then(|last| model.row_data(last))
+        {
+            if let Some(cells) = row.as_any().downcast_ref::<VecModel<Poster>>() {
+                while cells.row_count() < COLUMNS && !posters.is_empty() {
+                    cells.push(posters.remove(0));
+                }
+            }
+        }
+    }
+
     for cells in posters.chunks(COLUMNS) {
         model.push(ModelRc::new(VecModel::from(cells.to_vec())));
     }
+    // Repaint the whole grid once the page has landed: the appended rows are
+    // above the fold, where a partly painted region would otherwise linger.
+    ui.window().request_redraw();
 }
 
 async fn fetch(
