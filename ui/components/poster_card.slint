@@ -9,10 +9,16 @@ component Reveal inherits Rectangle {
     in-out property <float> reveal: 0;
     animate reveal { duration: Theme.motion-slow; easing: ease-out; }
 
+    // One shot: re-setting the animated property every tick would restart the
+    // fade, so every card kept the whole window repainting at 60 fps.
+    private property <bool> revealing: true;
     Timer {
         interval: 16ms;
-        running: root.reveal < 1;
-        triggered => { root.reveal = 1; }
+        running: root.revealing;
+        triggered => {
+            root.revealing = false;
+            root.reveal = 1;
+        }
     }
 }
 

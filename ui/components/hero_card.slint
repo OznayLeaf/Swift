@@ -20,13 +20,22 @@ export component HeroCard inherits Rectangle {
     property <float> fade: 0;
     animate fade { duration: Theme.motion-hero; easing: ease-out; }
 
+    // One shot, re-armed when the slide changes: re-setting `fade` every tick
+    // would restart its animation and repaint forever.
+    private property <bool> fading: true;
     Timer {
         interval: 16ms;
-        running: root.fade < 1;
-        triggered => { root.fade = 1; }
+        running: root.fading;
+        triggered => {
+            root.fading = false;
+            root.fade = 1;
+        }
     }
 
-    changed data => { root.fade = 0; }
+    changed data => {
+        root.fade = 0;
+        root.fading = true;
+    }
 
     Image {
         source: root.data.backdrop;

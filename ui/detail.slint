@@ -77,16 +77,21 @@ export component DetailPage inherits Rectangle {
     animate enter { duration: Theme.motion-slow; easing: ease-out; }
     animate lift { duration: Theme.motion-slow; easing: ease-out; }
 
+    // One shot, re-armed when the page starts closing: a timer that re-sets the
+    // animated properties every tick restarts the animation forever.
+    private property <bool> entering: true;
     Timer {
         interval: 16ms;
-        running: root.enter < 1;
+        running: root.entering;
         triggered => {
+            root.entering = false;
             root.enter = 1;
             root.lift = 0px;
         }
     }
 
     changed closing => {
+        root.entering = !root.closing;
         if (root.closing) {
             root.enter = 0;
             root.lift = 14px;

@@ -73,10 +73,17 @@ export component SettingsPage inherits Rectangle {
     opacity: root.enter;
     animate enter { duration: Theme.motion-slow; easing: ease-out; }
 
+    // One shot: setting an animated property every tick restarts its animation,
+    // so `running: root.enter < 1` never turned false and the page repainted at
+    // 60 fps for as long as it was open.
+    private property <bool> entering: true;
     Timer {
         interval: 16ms;
-        running: root.enter < 1;
-        triggered => { root.enter = 1; }
+        running: root.entering;
+        triggered => {
+            root.entering = false;
+            root.enter = 1;
+        }
     }
 
     Flickable {

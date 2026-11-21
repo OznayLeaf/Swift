@@ -28,10 +28,17 @@ export component HomePage inherits Rectangle {
     opacity: root.enter;
     animate enter { duration: Theme.motion-slow; easing: ease-out; }
 
+    // One shot. Setting an animated property on every tick restarts its
+    // animation, so `running: root.enter < 1` never became false and the page
+    // repainted at 60 fps for as long as it was open.
+    private property <bool> entering: true;
     Timer {
         interval: 16ms;
-        running: root.enter < 1;
-        triggered => { root.enter = 1; }
+        running: root.entering;
+        triggered => {
+            root.entering = false;
+            root.enter = 1;
+        }
     }
 
     // The banner rotates on its own while the page is open.
