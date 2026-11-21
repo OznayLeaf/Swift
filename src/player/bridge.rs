@@ -58,7 +58,14 @@ fn call(method: &str, signature: &str, args: &[JValue]) {
     });
 }
 
-pub fn prepare(url: &str, is_hls: bool, start_ms: u64, token: &str, subtitles_json: &str) {
+pub fn prepare(
+    url: &str,
+    is_hls: bool,
+    start_ms: u64,
+    token: &str,
+    subtitles_json: &str,
+    trace_id: u64,
+) {
     with_bridge("prepare", |env, instance| {
         let (url, token, subtitles) = (
             env.new_string(url)?,
@@ -68,13 +75,14 @@ pub fn prepare(url: &str, is_hls: bool, start_ms: u64, token: &str, subtitles_js
         env.call_method(
             instance,
             "prepare",
-            "(Ljava/lang/String;ZJLjava/lang/String;Ljava/lang/String;)V",
+            "(Ljava/lang/String;ZJLjava/lang/String;Ljava/lang/String;J)V",
             &[
                 JValue::Object(&url),
                 JValue::Bool(is_hls as u8),
                 JValue::Long(start_ms as i64),
                 JValue::Object(&token),
                 JValue::Object(&subtitles),
+                JValue::Long(trace_id as i64),
             ],
         )
         .map(|_| ())

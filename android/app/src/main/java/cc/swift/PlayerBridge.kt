@@ -4,9 +4,11 @@ import android.app.Activity
 import android.content.Context
 import android.content.pm.ActivityInfo
 import android.graphics.Color
+import android.net.Uri
 import android.os.Build
 import android.os.Handler
 import android.os.Looper
+import android.os.SystemClock
 import android.util.Log
 import android.view.Gravity
 import android.view.Surface
@@ -26,8 +28,11 @@ import androidx.media3.common.Player
 import androidx.media3.common.Tracks
 import androidx.media3.common.VideoSize
 import androidx.media3.common.util.UnstableApi
+import androidx.media3.datasource.DataSource
+import androidx.media3.datasource.DataSpec
 import androidx.media3.datasource.DefaultHttpDataSource
 import androidx.media3.datasource.ResolvingDataSource
+import androidx.media3.datasource.TransferListener
 import androidx.media3.datasource.cache.CacheDataSource
 import androidx.media3.datasource.cache.LeastRecentlyUsedCacheEvictor
 import androidx.media3.datasource.cache.SimpleCache
@@ -41,8 +46,11 @@ import androidx.media3.exoplayer.source.ProgressiveMediaSource
 import androidx.media3.exoplayer.source.SingleSampleMediaSource
 import androidx.media3.exoplayer.text.TextOutput
 import androidx.media3.exoplayer.text.TextRenderer
+import androidx.media3.exoplayer.util.EventLogger
 import org.json.JSONArray
 import java.io.File
+import java.io.IOException
+import java.util.concurrent.atomic.AtomicLong
 
 /**
  * Thin Android helper (architecture.md §3, §10): the only place that touches
@@ -72,8 +80,10 @@ object PlayerBridge {
     private const val EVENT_TRACKS = 7
     private const val EVENT_CUES = 8
     private const val EVENT_AUDIO = 9
+    private const val EVENT_FIRST_FRAME = 10
 
     private val handler = Handler(Looper.getMainLooper())
+    private val REQUESTS = AtomicLong(0)
 
     // One SimpleCache per process, opened lazily and kept: it must never be
     // opened twice for the same directory.
@@ -106,8 +116,15 @@ object PlayerBridge {
     }
 
     /** Called from Rust on a worker thread; everything here hops to the main thread. */
-    fun prepare(url: String, isHls: Boolean, startMs: Long, token: String, subtitlesJson: String) {
-        handler.post { prepareInternal(url, isHls, startMs, token, subtitlesJson) }
+    fun prepare(
+        url: String,
+        isHls: Boolean,
+        startMs: Long,
+        token: String,
+        subtitlesJson: String,
+        traceId: Long,
+    ) {
+        handler.post { prepareInternal(url, isHls, startMs, token, subtitlesJson, traceId) }
     }
 
     // Block bodies, so the JNI signature stays `()V` for every call from Rust.
@@ -243,12 +260,16 @@ object PlayerBridge {
         startMs: Long,
         token: String,
         subtitlesJson: String,
+        traceId: Long,
     ) {
         val current = activity ?: run {
             emit(EVENT_ERROR, 0, 0, "no activity")
             return
         }
+        // S1: where the prepare time goes, step by step.
+        val tEntry = SystemClock.elapsedRealtime()
         releaseInternal()
+        val tRelease = SystemClock.elapsedRealtime()
 
         val httpFactory = DefaultHttpDataSource.Factory()
             .setAllowCrossProtocolRedirects(true)
@@ -268,10 +289,12 @@ object PlayerBridge {
 
         // Segments already watched are served from disk, so resuming, scrubbing
         // back and reopening an episode cost no network at all (D66). The URLs
-        // are stable, so the cache keys are too.
+        // are stable, so the cache keys are too. The logger sits *below* the
+        // cache: a line means real network, so a request the cache satisfied
+        // simply has none.
         val dataSourceFactory = CacheDataSource.Factory()
             .setCache(streamCache(current))
-            .setUpstreamDataSourceFactory(resolving)
+            .setUpstreamDataSourceFactory(LoggingDataSource.Factory(resolving, traceId))
             .setFlags(CacheDataSource.FLAG_IGNORE_CACHE_ON_ERROR)
 
         // Fast first frame, then keep a deep cushion: playback starts after
@@ -298,12 +321,18 @@ object PlayerBridge {
             }
         }
 
+        val tFactories = SystemClock.elapsedRealtime()
         val exo = ExoPlayer.Builder(current)
             .setRenderersFactory(renderersFactory)
             .setLoadControl(loadControl)
             .setSeekBackIncrementMs(10_000)
             .setSeekForwardIncrementMs(10_000)
             .build()
+        val tPlayer = SystemClock.elapsedRealtime()
+
+        // S1 only: Media3's own request/state timings under the SwiftPlayer tag,
+        // so a stall can be placed on a specific load.
+        exo.addAnalyticsListener(EventLogger())
 
         exo.setAudioAttributes(
             AudioAttributes.Builder()
@@ -334,8 +363,10 @@ object PlayerBridge {
             MergingMediaSource(picture, *tracks.toTypedArray())
         }
 
+        val tSource = SystemClock.elapsedRealtime()
         val surface = ensureSurface(current)
         exo.setVideoSurfaceView(surface)
+        val tSurface = SystemClock.elapsedRealtime()
 
         exo.addListener(object : Player.Listener {
             override fun onPlaybackStateChanged(state: Int) {
@@ -358,7 +389,8 @@ object PlayerBridge {
             }
 
             override fun onRenderedFirstFrame() {
-                Log.i(TAG, "first frame rendered (${videoWidth}x${videoHeight})")
+                Log.i(TAG, "first frame rendered (${videoWidth}x${videoHeight}) trace=$traceId")
+                emit(EVENT_FIRST_FRAME, 0, 0, "")
             }
 
             override fun onIsPlayingChanged(isPlaying: Boolean) {
@@ -445,6 +477,14 @@ object PlayerBridge {
         if (startMs > 0) exo.seekTo(startMs)
         exo.prepare()
         exo.playWhenReady = true
+        val tStart = SystemClock.elapsedRealtime()
+        Log.i(
+            TAG,
+            "prepare trace=$traceId steps release=${tRelease - tEntry}ms " +
+                "factories=${tFactories - tRelease}ms player=${tPlayer - tFactories}ms " +
+                "source=${tSource - tPlayer}ms surface=${tSurface - tSource}ms " +
+                "start=${tStart - tSurface}ms subtitles=${subtitles.size}",
+        )
     }
 
     private fun parseSubtitles(json: String): List<MediaItem.SubtitleConfiguration> {
@@ -643,6 +683,73 @@ object PlayerBridge {
         }
     }
 
+    /**
+     * S1 instrumentation: logs every request that actually reaches the network
+     * (it sits below the cache, so a cache hit produces no line). The URI is
+     * reduced to scheme, host and path: the query carries provider URLs and
+     * signed parameters and must never be written to a log.
+     */
+    private class LoggingDataSource(
+        private val upstream: DataSource,
+        private val traceId: Long,
+    ) : DataSource {
+        private var uri = ""
+        private var requestId = 0L
+        private var startedAt = 0L
+        private var bytes = 0L
+
+        override fun addTransferListener(transferListener: TransferListener) {
+            upstream.addTransferListener(transferListener)
+        }
+
+        override fun open(dataSpec: DataSpec): Long {
+            requestId = REQUESTS.incrementAndGet()
+            uri = describe(dataSpec.uri)
+            startedAt = SystemClock.elapsedRealtime()
+            bytes = 0
+            Log.i(
+                TAG,
+                "net-open id=$requestId trace=$traceId $uri position=${dataSpec.position} " +
+                    "length=${dataSpec.length}",
+            )
+            return try {
+                upstream.open(dataSpec)
+            } catch (error: IOException) {
+                Log.w(
+                    TAG,
+                    "net id=$requestId trace=$traceId $uri bytes=0 ms=0 error=${error.javaClass.simpleName}",
+                )
+                throw error
+            }
+        }
+
+        override fun read(buffer: ByteArray, offset: Int, length: Int): Int {
+            val count = upstream.read(buffer, offset, length)
+            if (count > 0) bytes += count
+            return count
+        }
+
+        override fun close() {
+            Log.i(
+                TAG,
+                "net id=$requestId trace=$traceId $uri bytes=$bytes ms=${SystemClock.elapsedRealtime() - startedAt}",
+            )
+            upstream.close()
+        }
+
+        override fun getUri(): Uri? = upstream.uri
+
+        override fun getResponseHeaders(): Map<String, List<String>> = upstream.responseHeaders
+
+        class Factory(
+            private val upstream: DataSource.Factory,
+            private val traceId: Long,
+        ) : DataSource.Factory {
+            override fun createDataSource(): DataSource =
+                LoggingDataSource(upstream.createDataSource(), traceId)
+        }
+    }
+
     private fun emit(kind: Int, a: Long, b: Long, text: String) {
         nativeEvent(kind, a, b, text)
     }
@@ -651,3 +758,7 @@ object PlayerBridge {
     @JvmStatic
     private external fun nativeEvent(kind: Int, a: Long, b: Long, text: String)
 }
+
+/** Scheme, host and path only: never the query, which carries provider URLs. */
+private fun describe(uri: Uri): String =
+    "${uri.scheme}://${uri.host ?: "-"}${uri.path ?: "/"}"

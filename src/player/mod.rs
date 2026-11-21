@@ -12,13 +12,14 @@ use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Mutex, OnceLock};
 
 use jni::objects::{JClass, JString};
-use slint::{ComponentHandle, Model, ModelRc, SharedString, VecModel, Weak};
+use slint::{ComponentHandle, ModelRc, SharedString, VecModel, Weak};
 
 use crate::models::{MediaKind, StreamSource, SubtitleTrack};
 use crate::storage::progress::{store as progress, Entry};
 use crate::MainWindow;
 
 mod bridge;
+mod startup;
 
 static OPEN: AtomicBool = AtomicBool::new(false);
 /// Bumped on every open and every close. A resolve that finishes after the
@@ -170,6 +171,8 @@ const EVENT_VIDEO_SIZE: i32 = 6;
 const EVENT_TRACKS: i32 = 7;
 const EVENT_CUES: i32 = 8;
 const EVENT_AUDIO: i32 = 9;
+/// The first frame is on screen: the end of the start-up measurement.
+const EVENT_FIRST_FRAME: i32 = 10;
 
 /// Language picked in the subtitle menu, remembered for the next episode
 /// (empty = Off). Not persisted across launches.
@@ -315,7 +318,20 @@ pub fn open_entry(ui: &Weak<MainWindow>, entry: Entry) {
     open_target(ui, target, entry.position_ms);
 }
 
+/// `movie:<id>` / `tv:<id>:s<season>:e<episode>`, the same key the resolve
+/// cache will use from S4 on.
+fn target_key(target: &Target) -> String {
+    match (target.season, target.episode) {
+        (Some(season), Some(episode)) => format!("tv:{}:{season}:{episode}", target.id),
+        _ => format!("movie:{}", target.id),
+    }
+}
+
 pub fn open_target(ui: &Weak<MainWindow>, target: Target, start_ms: u64) {
+    // A trace still open here belongs to a title that never rendered (rapid
+    // navigation or an abandoned resolve): close it before starting this one.
+    startup::abandon("superseded by a new open");
+    startup::begin(target_key(&target));
     OPEN.store(true, Ordering::Relaxed);
     let epoch = OPEN_EPOCH.fetch_add(1, Ordering::Relaxed) + 1;
     *SESSION.lock().unwrap_or_else(|p| p.into_inner()) = None;
@@ -597,7 +613,15 @@ fn prepare_current(start_ms: u64) {
         if payload.1 { "HLS" } else { "progressive" },
         start_ms
     );
-    bridge::prepare(&payload.0, payload.1, start_ms, &payload.2, &payload.3);
+    startup::mark("prepare");
+    bridge::prepare(
+        &payload.0,
+        payload.1,
+        start_ms,
+        &payload.2,
+        &payload.3,
+        startup::current(),
+    );
     bridge::set_max_video_height(AUTO_MAX_HEIGHT);
     // A track is auto-selected while the menu says Off unless we say otherwise,
     // and the language picked for the previous episode carries over.
@@ -727,13 +751,20 @@ fn clock(ms: u64) -> String {
 }
 
 fn handle_event(ui: &MainWindow, kind: i32, a: u64, b: u64, message: String) {
+    if kind != EVENT_TICK {
+        log::info!("player event kind={kind} open={}", is_open());
+    }
     if !is_open() {
         return;
     }
     let weak = ui.as_weak();
 
     match kind {
+        // The first frame is the end of the measurement: one line with every
+        // stage on it, so a run is attributable from the log alone.
+        EVENT_FIRST_FRAME => startup::finish("frame"),
         EVENT_READY => {
+            startup::mark("ready");
             // `b` is where playback actually is: on a seek-induced READY this
             // is the seek target, so the bar no longer jumps to the end.
             {
@@ -1156,6 +1187,7 @@ fn close(ui: &Weak<MainWindow>) {
         .map(|session| session.target.clone());
     OPEN.store(false, Ordering::Relaxed);
     OPEN_EPOCH.fetch_add(1, Ordering::Relaxed);
+    startup::abandon("player closed");
     *SESSION.lock().unwrap_or_else(|p| p.into_inner()) = None;
     CONTROLS_EPOCH.fetch_add(1, Ordering::Relaxed);
     bridge::release();
