@@ -5,7 +5,7 @@
 //! Watch Later state, and — for TV — the episode list of the selected season.
 
 use std::cell::RefCell;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::OnceLock;
 
 use slint::{ComponentHandle, Image, Model, ModelRc, SharedString, VecModel, Weak};
@@ -17,6 +17,9 @@ use crate::{DetailData, EpisodeRow, MainWindow, SeasonChip};
 /// Mirrors the UI's open state so the Android back handler can answer without
 /// touching the event loop.
 static OPEN: AtomicBool = AtomicBool::new(false);
+/// Bumped on every open and close: a close that finishes after another title
+/// was opened must not take the new page down with it.
+static EPOCH: AtomicU64 = AtomicU64::new(0);
 static UI: OnceLock<Weak<MainWindow>> = OnceLock::new();
 
 #[derive(Default)]
@@ -89,6 +92,7 @@ pub fn open(ui: &Weak<MainWindow>, id: u64, kind: MediaKind) {
     };
 
     OPEN.store(true, Ordering::Relaxed);
+    EPOCH.fetch_add(1, Ordering::Relaxed);
     STATE.with(|state| *state.borrow_mut() = State::default());
 
     // A show opens on its episode list; a film has only About.
@@ -305,11 +309,15 @@ fn load_season(ui: &MainWindow, season: u16) {
     crate::app::runtime().spawn(async move {
         match client.season(tv_id, season).await {
             Ok(episodes) => {
-                let posters: Vec<(usize, String)> = episodes
+                // Keyed by episode number, not row index: the season can
+                // change while these stills are in flight.
+                let posters: Vec<(u16, String)> = episodes
                     .iter()
-                    .enumerate()
-                    .filter_map(|(index, episode)| {
-                        episode.still_path.clone().map(|path| (index, path))
+                    .filter_map(|episode| {
+                        episode
+                            .still_path
+                            .clone()
+                            .map(|path| (episode.number, path))
                     })
                     .collect();
 
@@ -351,7 +359,7 @@ fn load_season(ui: &MainWindow, season: u16) {
                     ui.set_detail_episodes(ModelRc::new(VecModel::from(rows)));
                 });
 
-                for (index, path) in posters {
+                for (number, path) in posters {
                     let url = tmdb::image_url("w300", &path);
                     let weak = weak.clone();
                     let loader = loader.clone();
@@ -362,14 +370,21 @@ fn load_season(ui: &MainWindow, season: u16) {
                         let _ = weak.upgrade_in_event_loop(move |ui| {
                             let image = decoded.to_slint_image();
                             let model = ui.get_detail_episodes();
-                            // Only patch the row if it still exists (season may
-                            // have changed while the image was in flight).
+                            // A different season may be on screen by now, so
+                            // patch the row that is still this episode instead
+                            // of whichever row happens to sit at the old index.
                             if let Some(model) =
                                 model.as_any().downcast_ref::<VecModel<EpisodeRow>>()
                             {
-                                if let Some(mut row) = model.row_data(index) {
-                                    row.still = image;
-                                    model.set_row_data(index, row);
+                                for index in 0..model.row_count() {
+                                    let Some(mut row) = model.row_data(index) else {
+                                        continue;
+                                    };
+                                    if row.number == number as i32 {
+                                        row.still = image;
+                                        model.set_row_data(index, row);
+                                        break;
+                                    }
                                 }
                             }
                         });
@@ -451,13 +466,19 @@ fn episode_meta(episode: &tmdb::Episode) -> String {
 
 fn close(ui: &Weak<MainWindow>) {
     OPEN.store(false, Ordering::Relaxed);
+    let epoch = EPOCH.fetch_add(1, Ordering::Relaxed) + 1;
     // The page fades and lifts away first, then it is taken down, so Back does
     // not cut the screen off mid-frame. The delay matches the page's own fade.
     let weak = ui.clone();
     let _ = ui.upgrade_in_event_loop(|ui| ui.set_detail_closing(true));
     crate::app::runtime().spawn(async move {
         tokio::time::sleep(std::time::Duration::from_millis(180)).await;
-        let _ = weak.upgrade_in_event_loop(|ui| {
+        let _ = weak.upgrade_in_event_loop(move |ui| {
+            // Another title was opened while this one was animating out; that
+            // page owns the state now.
+            if EPOCH.load(Ordering::Relaxed) != epoch {
+                return;
+            }
             STATE.with(|state| *state.borrow_mut() = State::default());
             ui.set_detail_closing(false);
             ui.set_detail_open(false);
