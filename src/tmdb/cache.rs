@@ -70,11 +70,7 @@ impl DiskCache {
         // Atomic replace so a half-written file is never read back. Two requests
         // for the same list can finish together (Home and Discover ask for the
         // same URLs), so each writer gets its own temporary file.
-        let stamp = std::time::SystemTime::now()
-            .duration_since(SystemTime::UNIX_EPOCH)
-            .map(|elapsed| elapsed.subsec_nanos())
-            .unwrap_or(0);
-        let temp = path.with_extension(format!("json.{stamp}.tmp"));
+        let temp = crate::storage::temp_path(&path);
         if let Err(error) = std::fs::write(&temp, body) {
             log::warn!("could not cache {}: {error}", path.display());
             return;
