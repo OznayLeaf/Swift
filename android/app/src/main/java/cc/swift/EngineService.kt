@@ -43,8 +43,6 @@ class EngineService : Service() {
             }
             return START_NOT_STICKY
         }
-        started = true
-        runningPort = requestedPort
 
         val port = intent.getIntExtra(EXTRA_PORT, 0)
         val token = intent.getStringExtra(EXTRA_TOKEN).orEmpty()
@@ -55,6 +53,11 @@ class EngineService : Service() {
             stopSelf()
             return START_NOT_STICKY
         }
+
+        // Only a request that got this far counts as a start: a malformed one
+        // must not leave the service thinking Node is already running.
+        started = true
+        runningPort = port
 
         // Publish this session's config so a restarted UI process reuses the
         // token of the engine that is already running (app-private directory).

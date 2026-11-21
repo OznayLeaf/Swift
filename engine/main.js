@@ -82,7 +82,7 @@ async function start() {
     // The engine announces proxy URLs based on this value, so they point at the
     // token gate rather than the internal port.
     const publicUrl = `http://127.0.0.1:${PORT}`;
-    let internalPort = await freePort();
+    const internalPort = await freePort();
 
     const server = new OMSSServer({
         name: 'CinePro',
@@ -124,8 +124,11 @@ async function start() {
     const active = [];
     for (const Provider of providerClasses) {
         try {
-            registry.register(guardProvider(new Provider()));
-            active.push(new Provider().id ?? Provider.name);
+            // One instance per provider: registering a second one to read its
+            // id would run the constructor twice.
+            const provider = guardProvider(new Provider());
+            registry.register(provider);
+            active.push(provider.id ?? Provider.name);
         } catch (error) {
             log(`could not register ${Provider.name}:`, error?.message ?? error);
         }
