@@ -7,7 +7,7 @@
 
 use std::sync::{Mutex, OnceLock};
 
-use slint::{ComponentHandle, Image, Model, ModelRc, SharedString, VecModel, Weak};
+use slint::{ComponentHandle, Image, ModelRc, SharedString, VecModel, Weak};
 
 use crate::storage::progress::{store, Entry};
 use crate::{CatalogRow, MainWindow, Poster};
