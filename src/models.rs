@@ -21,9 +21,7 @@ impl MediaKind {
             _ => MediaKind::Movie,
         }
     }
-}
 
-impl MediaKind {
     /// Studio id used by the UI models (`Poster.kind`).
     pub fn code(self) -> i32 {
         match self {
@@ -93,14 +91,6 @@ impl Title {
 }
 
 #[derive(Debug, Clone, Deserialize)]
-pub struct ProviderRef {
-    #[serde(default)]
-    pub id: String,
-    #[serde(default)]
-    pub name: String,
-}
-
-#[derive(Debug, Clone, Deserialize)]
 pub struct StreamSource {
     pub url: String,
     #[serde(default)]
@@ -109,8 +99,6 @@ pub struct StreamSource {
     pub kind: String,
     #[serde(default)]
     pub streamable: bool,
-    #[serde(default)]
-    pub provider: Option<ProviderRef>,
 }
 
 impl StreamSource {

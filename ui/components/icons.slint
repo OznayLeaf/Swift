@@ -31,19 +31,6 @@ export component Star inherits Path {
     commands: "M12 2.5 L14.9 9 L22 9.8 L16.7 14.5 L18.2 21.5 L12 18 L5.8 21.5 L7.3 14.5 L2 9.8 L9.1 9 Z";
 }
 
-// Solid play triangle.
-export component PlayTriangle inherits Path {
-    in property <color> tint: #000000;
-    in property <length> size: 13px;
-
-    viewbox-width: 14;
-    viewbox-height: 16;
-    width: size;
-    height: size * 16 / 14;
-    fill: tint;
-    commands: "M 0 0 L 14 8 L 0 16 Z";
-}
-
 // An icon and a label, centred together inside a pill.
 //
 // Slint places layout children from the left edge, so an icon in a
