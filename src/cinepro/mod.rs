@@ -4,6 +4,7 @@
 //! happens on tap of Watch, the whole response is kept for the player, and the
 //! engine's own readiness is awaited here so callers only deal with one future.
 
+use std::sync::OnceLock;
 use std::time::Duration;
 
 use crate::models::ResolvedMedia;
@@ -44,7 +45,15 @@ impl ProviderError {
 }
 
 impl StreamProvider {
-    pub fn new() -> Self {
+    /// One provider per process. It owns a `reqwest` client, which carries the
+    /// connection pool and the TLS configuration; building a new one for every
+    /// tap and every prefetch throws both away.
+    pub fn shared() -> &'static StreamProvider {
+        static PROVIDER: OnceLock<StreamProvider> = OnceLock::new();
+        PROVIDER.get_or_init(StreamProvider::new)
+    }
+
+    fn new() -> Self {
         let config = crate::engine::launch_config();
         let client = reqwest::Client::builder()
             .connect_timeout(CONNECT_TIMEOUT)

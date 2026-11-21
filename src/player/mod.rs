@@ -392,18 +392,20 @@ pub fn open_target(ui: &Weak<MainWindow>, target: Target, start_ms: u64) {
 
     let weak = ui.clone();
     crate::app::runtime().spawn(async move {
-        let provider = crate::cinepro::StreamProvider::new();
+        let provider = crate::cinepro::StreamProvider::shared();
         let resolved = match target.request() {
             Request::Movie { id } => provider.resolve_movie(id).await,
             Request::Episode { id, season, episode } => {
                 provider.resolve_episode(id, season, episode).await
             }
         };
+        startup::mark("resolved");
 
         // Leaving the player while the engine was still resolving must not
         // start a session: the platform player would play with no page over it.
         if !is_open() || OPEN_EPOCH.load(Ordering::Relaxed) != epoch {
             log::info!("resolve finished after the player closed; dropping it");
+            startup::abandon("player closed during resolve");
             return;
         }
 
@@ -507,7 +509,7 @@ pub fn prefetch(request: Request) {
     }
 
     crate::app::runtime().spawn(async move {
-        let provider = crate::cinepro::StreamProvider::new();
+        let provider = crate::cinepro::StreamProvider::shared();
         let started = std::time::Instant::now();
         let result = match request {
             Request::Movie { id } => provider.resolve_movie(id).await,
@@ -888,9 +890,7 @@ fn apply_tracks(ui: &MainWindow, payload: &str) {
     {
         let mut session = SESSION.lock().unwrap_or_else(|p| p.into_inner());
         if let Some(session) = session.as_mut() {
-            if session.qualities != heights {
-                session.qualities = heights.clone();
-            }
+            session.qualities = heights.clone();
         }
     }
 
@@ -923,8 +923,9 @@ fn apply_audio(ui: &MainWindow, payload: &str) {
     let index = selected.trim().parse::<usize>().unwrap_or(0);
     log::info!("audio tracks: {} ({})", codes.join(","), index);
     *audio_codes().lock().unwrap_or_else(|p| p.into_inner()) = codes;
+    let count = labels.len();
     ui.set_player_audio_labels(ModelRc::new(VecModel::from(labels)));
-    ui.set_player_audio(index.min(ui.get_player_audio_labels().row_count().saturating_sub(1)) as i32);
+    ui.set_player_audio(index.min(count.saturating_sub(1)) as i32);
 }
 
 fn pick_audio(ui: &Weak<MainWindow>, index: i32) {

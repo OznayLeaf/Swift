@@ -609,10 +609,21 @@ object PlayerBridge {
             Gravity.CENTER_HORIZONTAL or Gravity.TOP,
         )
         params.topMargin = topPx + (availableHeight - height) / 2
-        view.layoutParams = params
         view.visibility = View.VISIBLE
 
-
+        // The playback ticker calls this four times a second, and assigning
+        // LayoutParams always requests a layout pass even when the rectangle
+        // is unchanged, so an identical frame is skipped.
+        val current = view.layoutParams as? FrameLayout.LayoutParams
+        if (current != null &&
+            current.width == params.width &&
+            current.height == params.height &&
+            current.topMargin == params.topMargin &&
+            current.gravity == params.gravity
+        ) {
+            return
+        }
+        view.layoutParams = params
     }
 
     private fun startTicker(activity: Activity) {
