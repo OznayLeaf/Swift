@@ -136,8 +136,11 @@ where
     }
 
     fn flush(&self) {
-        let items = self.items();
+        // Clear the flag before the snapshot is taken: an edit that lands while
+        // the file is being written then sets it again and is written by the
+        // next pass, instead of being marked clean without reaching disk.
         self.dirty.store(false, Ordering::Relaxed);
+        let items = self.items();
         let file = File {
             version: VERSION,
             items,
