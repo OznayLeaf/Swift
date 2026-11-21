@@ -3,13 +3,13 @@ package cc.swift
 import android.app.Activity
 import android.content.Context
 import android.content.pm.ActivityInfo
-import android.content.res.Configuration
 import android.graphics.Color
 import android.os.Build
 import android.os.Handler
 import android.os.Looper
 import android.util.Log
 import android.view.Gravity
+import android.view.Surface
 import android.view.SurfaceView
 import android.view.View
 import android.view.WindowInsets
@@ -194,13 +194,20 @@ object PlayerBridge {
         handler.post {
             val current = activity ?: return@post
             locked = shouldLock
+            // The activity handles configChanges, so resources.configuration can
+            // still describe the portrait window the player was opened from: two
+            // lock taps in a row read "portrait" there and pinned the player to
+            // portrait. The display's rotation is always current, and it also
+            // carries which side to pin, which SENSOR_LANDSCAPE threw away.
+            val rotation = current.window?.decorView?.display?.rotation
             current.requestedOrientation = if (!shouldLock) {
-                ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED
-            } else {
-                val landscape =
-                    current.resources.configuration.orientation == Configuration.ORIENTATION_LANDSCAPE
-                if (landscape) ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE
-                else ActivityInfo.SCREEN_ORIENTATION_SENSOR_PORTRAIT
+                if (player != null) ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE
+                else ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED
+            } else when (rotation) {
+                Surface.ROTATION_90 -> ActivityInfo.SCREEN_ORIENTATION_LANDSCAPE
+                Surface.ROTATION_270 -> ActivityInfo.SCREEN_ORIENTATION_REVERSE_LANDSCAPE
+                Surface.ROTATION_180 -> ActivityInfo.SCREEN_ORIENTATION_REVERSE_PORTRAIT
+                else -> ActivityInfo.SCREEN_ORIENTATION_PORTRAIT
             }
         }
     }
