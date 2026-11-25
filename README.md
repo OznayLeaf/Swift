@@ -22,6 +22,9 @@ monetization anywhere in it. It embeds CinePro Core, which is licensed under the
 Streaming sources are third-party sites; you are responsible for how you use
 this.
 
+Prebuilt APKs are attached to the [GitHub Releases](https://github.com/OznayLeaf/Swift/releases)
+page; sideload at your own risk.
+
 ## Requirements
 
 - Rust with `aarch64-linux-android` and `x86_64-linux-android` targets
