@@ -77,13 +77,37 @@ class MainActivity : NativeActivity() {
      */
     override fun onConfigurationChanged(newConfig: Configuration) {
         super.onConfigurationChanged(newConfig)
-        window.decorView.postDelayed({
-            // `rootWindowInsets` is the window's own; `currentWindowMetrics`
-            // describes the display, which would inset a window that already
-            // sits clear of the cutout a second time.
-            window.decorView.rootWindowInsets?.let { publishInsets(it) }
-            PlayerBridge.relayout()
-        }, 200)
+        settleInsets()
+    }
+
+    /**
+     * Re-publishes the window insets until the new geometry has settled.
+     *
+     * One read is not enough on the way out of the player: for the first frames
+     * the window still describes the immersive landscape window with its status
+     * bar hidden, and a single read caught that state, published a zero
+     * `safe-top` and nothing corrected it — the title sat under the status bar
+     * until the next launch. In portrait `currentWindowMetrics` is used because
+     * it is a fresh query and the window covers the whole display, so the
+     * display's insets are exactly the ones to keep clear. In landscape
+     * `rootWindowInsets` is the window's own: `currentWindowMetrics` describes
+     * the display and would inset a window that already sits clear of the
+     * cutout a second time (D141).
+     */
+    private fun settleInsets() {
+        val view = window.decorView
+        for (delay in INSET_SETTLE_DELAYS) {
+            view.postDelayed({
+                val portrait =
+                    resources.configuration.orientation == Configuration.ORIENTATION_PORTRAIT
+                if (portrait) {
+                    publishMetricsInsets()
+                } else {
+                    view.rootWindowInsets?.let { publishInsets(it) }
+                }
+                PlayerBridge.relayout()
+            }, delay)
+        }
     }
 
     /**
@@ -207,6 +231,13 @@ class MainActivity : NativeActivity() {
 
     companion object {
         private const val TAG = "Swift"
+
+        /**
+         * Settle points for the inset re-read after a rotation. The status bar
+         * comes back and the window resizes within the first few hundred
+         * milliseconds; the last read is the one that counts.
+         */
+        private val INSET_SETTLE_DELAYS = longArrayOf(0, 150, 400, 900, 1600)
 
         init {
             // NativeActivity loads android.app.lib_name during its own start-up;

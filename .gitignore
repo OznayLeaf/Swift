@@ -38,3 +38,10 @@ Thumbs.db
 # Release signing key (never commit)
 /android/swift-release.jks
 /android/keystore.properties
+
+# Local test artifacts / screenshots / probe logs
+hero-blur.png
+engine/vurl.txt
+engine/build-report.json
+Releases/
+*.apk

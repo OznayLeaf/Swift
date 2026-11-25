@@ -1469,6 +1469,20 @@ scrape while the user is still reading.
   That row is 76 px and the card 138 px — still exactly the two rows, so no dead
   strip appears at the bottom — and both titles now sit the same distance below
   their row's top.
+- **D144 — the insets settle before they are published.** Launching the app gave
+  correct values, but after leaving the player the normal app had lost its
+  status-bar padding: the title and the search button sat under the clock, and
+  no page had a `safe-top` until the next launch. The activity re-read the insets
+  once, 200 ms after `onConfigurationChanged`, and for the first frames of the
+  way out the window still describes the immersive landscape one (status bar
+  hidden, top 0), so that zero was the value every page kept. `settleInsets()`
+  now re-reads at 0, 150, 400, 900 and 1600 ms and the last value wins. In
+  portrait it queries `currentWindowMetrics`, which is fresh on every call and,
+  with the window covering the whole display, reports exactly the bars and cutout
+  to keep clear. Landscape still uses `rootWindowInsets`, the window's own,
+  because `currentWindowMetrics` would inset a window that already sits clear of
+  the cutout a second time (D141). `PlayerBridge.relayout()` follows each read,
+  so the video surface is recut once the geometry has really settled.
 
 ### Verified this pass (cosmetic pass)
 
@@ -1498,3 +1512,25 @@ scrape while the user is still reading.
 - The release APK was not installed (different signing key from the debug
   build), so the shipped artefact's own behaviour is the debug build's, which
   uses the same sources and packaging flags.
+
+### Verified this pass (safe-area settle)
+
+| Check | Result |
+|---|---|
+| Cold launch, Home | title and search button clear the status bar (`safe-top` = 48.76 dp, bottom 24 dp) |
+| Player, landscape | top bar and back button on the cutout's insets, video surface letterboxed as before |
+| Back from the player → detail → Home | both keep the 48.76 dp top inset; content is not pushed right and nothing narrowed |
+| Build | `:app:assembleDebug -PrustAbis=x86_64`, BUILD SUCCESSFUL, installed with `adb install -r` |
+
+### Not verified / limitations (safe-area settle)
+
+- The zero-inset state that started this pass could not be reproduced on
+  demand on the emulator: the route out of the player (play, Back, Back to
+  Home) came out with the padding on both the old and the new build, so the
+  fix was checked against the values the new code publishes on that route,
+  not against a reproduced failure. The screenshot from the start of the
+  pass — title under the clock, search button over the battery icon — is the
+  failure this addresses.
+- Not tried on the phone again. The emulator's cutout is at the top only, so
+  the landscape left-inset behaviour is unchanged from D141 and was not
+  re-measured beyond the player looking as it did before.
