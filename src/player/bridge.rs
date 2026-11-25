@@ -7,7 +7,7 @@
 
 use std::sync::OnceLock;
 
-use jni::objects::{GlobalRef, JObject, JValue};
+use jni::objects::{GlobalRef, JObject, JString, JValue};
 
 static INSTANCE: OnceLock<GlobalRef> = OnceLock::new();
 
@@ -65,17 +65,19 @@ pub fn prepare(
     token: &str,
     subtitles_json: &str,
     trace_id: u64,
+    headers_json: &str,
 ) {
     with_bridge("prepare", |env, instance| {
-        let (url, token, subtitles) = (
+        let (url, token, subtitles, headers) = (
             env.new_string(url)?,
             env.new_string(token)?,
             env.new_string(subtitles_json)?,
+            env.new_string(headers_json)?,
         );
         env.call_method(
             instance,
             "prepare",
-            "(Ljava/lang/String;ZJLjava/lang/String;Ljava/lang/String;J)V",
+            "(Ljava/lang/String;ZJLjava/lang/String;Ljava/lang/String;JLjava/lang/String;)V",
             &[
                 JValue::Object(&url),
                 JValue::Bool(is_hls as u8),
@@ -83,10 +85,40 @@ pub fn prepare(
                 JValue::Object(&token),
                 JValue::Object(&subtitles),
                 JValue::Long(trace_id as i64),
+                JValue::Object(&headers),
             ],
         )
         .map(|_| ())
     });
+}
+
+/// The device's decoder list as JSON (`{"video":["avc"],"audio":["aac"]}`),
+/// or None when the bridge is not up yet. Rust ranks sources with it: a title
+/// whose only 1080p files are HEVC should not cost a fallback on a device that
+/// has no HEVC decoder when a playable H.264 source is also in the list.
+pub fn codec_support() -> Option<String> {
+    let instance = INSTANCE.get()?;
+    let context = ndk_context::android_context();
+    let vm = (unsafe { jni::JavaVM::from_raw(context.vm().cast()) }).ok()?;
+    let mut env = vm.attach_current_thread().ok()?;
+    let value = match env.call_method(
+        instance.as_obj(),
+        "codecSupport",
+        "()Ljava/lang/String;",
+        &[],
+    ) {
+        Ok(value) => value,
+        Err(error) => {
+            log::error!("player bridge codecSupport failed: {error}");
+            if env.exception_check().unwrap_or(false) {
+                let _ = env.exception_clear();
+            }
+            return None;
+        }
+    };
+    let object = value.l().ok()?;
+    let text: String = env.get_string(&JString::from(object)).ok()?.into();
+    Some(text)
 }
 
 pub fn play() {
@@ -118,7 +150,15 @@ pub fn set_subtitle_language(language: &str) {
     });
 }
 
-/// Empty clears the preference and lets the stream keep its default audio.
+/// Switches to one already-discovered audio track. Unlike the preference below
+/// this is an exact track, so two tracks in the same language (a 5.1 and a
+/// stereo mix, or two `und` tracks) can be told apart.
+pub fn select_audio(index: usize) {
+    call("selectAudio", "(I)V", &[JValue::Int(index as i32)]);
+}
+
+/// Comma-separated preference order, best first; empty clears the preference
+/// and lets the stream keep its default audio.
 pub fn set_audio_language(language: &str) {
     with_bridge("setAudioLanguage", |env, instance| {
         let language = env.new_string(language)?;

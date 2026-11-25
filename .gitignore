@@ -34,3 +34,7 @@ Thumbs.db
 
 # Generated provider barrel (engine/build.mjs)
 /engine/.build
+
+# Release signing key (never commit)
+/android/swift-release.jks
+/android/keystore.properties

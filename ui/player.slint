@@ -1,6 +1,43 @@
 import { Theme } from "theme.slint";
-import { Spinner } from "components/icons.slint";
+import { LineIcon, Spinner } from "components/icons.slint";
 import { PickerRow } from "components/picker_row.slint";
+
+// A caption line: white words over a thin black edge, with no plate behind
+// them. A text `stroke` replaces the glyph fill on this renderer (the words
+// came out as black outlines), so the edge is four offset copies of the same
+// line painted underneath the white one.
+component CaptionLine inherits Rectangle {
+    in property <string> label;
+
+    background: transparent;
+    clip: true;
+
+    for index in [0, 1, 2, 3] : Text {
+        x: Math.mod(index, 2) == 0 ? -1px : 1px;
+        y: index < 2 ? -1px : 1px;
+        width: parent.width;
+        height: parent.height;
+        text: root.label;
+        color: #000000;
+        font-size: 14px;
+        horizontal-alignment: center;
+        vertical-alignment: center;
+        wrap: word-wrap;
+        overflow: elide;
+    }
+
+    Text {
+        width: 100%;
+        height: 100%;
+        text: root.label;
+        color: #FFFFFF;
+        font-size: 14px;
+        horizontal-alignment: center;
+        vertical-alignment: center;
+        wrap: word-wrap;
+        overflow: elide;
+    }
+}
 
 // A round transport button, matching the circles on the detail screen.
 component RoundButton inherits Rectangle {
@@ -104,6 +141,13 @@ export component PlayerPage inherits Rectangle {
     in property <int> aspect: 0;
     in property <bool> has-next: false;
     in property <string> caption: "";
+    // Dragging the playhead: the bar follows the finger locally, and exactly
+    // one seek is sent when it is let go. Asking the player for a seek on every
+    // pointer move made the drag stutter (each one restarted the media seek and
+    // the progress ticks kept pulling the thumb back).
+    property <bool> scrubbing: false;
+    property <float> scrub-position: 0;
+    property <float> shown-progress: root.scrubbing ? root.scrub-position : root.progress;
     // 0 = no menu, 1 = subtitles, 2 = quality, 3 = audio.
     in property <int> menu: 0;
     in property <[string]> subtitle-labels;
@@ -136,7 +180,9 @@ export component PlayerPage inherits Rectangle {
     // portrait-height bar would eat half of a 1080p landscape screen. Kotlin
     // reserves the same two heights around the video (PlayerBridge.kt).
     property <bool> compact: root.width > root.height;
-    property <length> top-bar: root.compact ? 44px : 60px;
+    // Exactly as tall as the round button, so the title beside it sits on the
+    // same centre line instead of two pixels below it.
+    property <length> top-bar: 40px;
     property <length> bottom-bar: root.compact ? 96px : 162px;
 
     // Taps on the picture show or hide the controls. Input reaches the Slint
@@ -144,6 +190,18 @@ export component PlayerPage inherits Rectangle {
     // input queue. Later siblings win over this one.
     TouchArea {
         clicked => { root.toggle-controls(); }
+    }
+
+    // Captions sit on the picture itself: no plate behind them, just white text
+    // with a thin black edge so it stays readable over a bright frame. Declared
+    // before the bars and sheets, so it is above the video and below every
+    // control.
+    if root.caption != "" : CaptionLine {
+        y: root.height - self.height - (root.controls ? root.bottom-bar + Theme.safe-bottom : 0px);
+        x: Theme.safe-left + Theme.space-4;
+        width: root.width - Theme.safe-left - Theme.safe-right - Theme.space-4 * 2;
+        height: 40px;
+        label: root.caption;
     }
 
     // Top bar: back and the title, in the app's own near-black.
@@ -213,14 +271,19 @@ export component PlayerPage inherits Rectangle {
             overflow: elide;
         }
 
-        RoundButton {
-            x: (root.width - parent.cluster) / 2;
-            y: root.compact ? 46px : 20px;
-            box: root.compact ? 34px : 44px;
-            glyph: root.compact ? 16px : 19px;
-            commands: "M12 4 a8 8 0 1 1 -8 8 M12 4 L8.5 1.5 M12 4 L8.5 6.5 M4 12 L6 12";
-            clicked => { root.skip(-10000); }
-        }
+                    // Skip back: the gap in the ring is at the top left and the head
+            // points into it, along the counter-clockwise travel. Both used to
+            // point at the middle of the ring: a chevron opening outwards at
+            // the top and a stub at the far end, which read as an arrow bent
+            // the wrong way.
+            RoundButton {
+                x: (root.width - parent.cluster) / 2;
+                y: root.compact ? 46px : 20px;
+                box: root.compact ? 34px : 44px;
+                glyph: root.compact ? 16px : 19px;
+                commands: "M12 4.6 A7.6 7.6 0 1 1 4.4 12.2 M14.9 2.2 L11.9 4.7 L14.9 7.2";
+                clicked => { root.skip(-10000); }
+            }
 
         PlayButton {
             x: (root.width - self.box) / 2;
@@ -235,7 +298,9 @@ export component PlayerPage inherits Rectangle {
             y: root.compact ? 46px : 20px;
             box: root.compact ? 34px : 44px;
             glyph: root.compact ? 16px : 19px;
-            commands: "M12 4 a8 8 0 1 0 8 8 M12 4 L8.5 1.5 M12 4 L8.5 6.5 M20 12 L18 12";
+                            // The mirror of skip back: gap at the top right, head pointing
+                // into it, clockwise.
+                commands: "M12 4.6 A7.6 7.6 0 1 0 19.6 12.2 M9.1 2.2 L12.1 4.7 L9.1 7.2";
             clicked => { root.skip(10000); }
         }
 
@@ -278,34 +343,60 @@ export component PlayerPage inherits Rectangle {
             background: #FFFFFF3D;
 
             // Glides between the four ticks a second and lands on a seek
-            // target in one motion instead of snapping there and back.
+            // target in one motion instead of snapping there and back. While
+            // the playhead is being dragged it follows the finger exactly, with
+            // no animation in the way.
             Rectangle {
                 x: 0;
-                width: parent.width * root.progress;
+                width: parent.width * root.shown-progress;
                 height: 100%;
                 border-radius: 2px;
                 background: Theme.accent;
 
-                animate width { duration: Theme.motion-fast; easing: ease-out; }
+                animate width {
+                    duration: root.scrubbing ? 0ms : Theme.motion-fast;
+                    easing: ease-out;
+                }
             }
 
             // The thumb stays inside the track at both ends.
             Rectangle {
-                x: max(0px, min(parent.width - self.width, parent.width * root.progress - self.width / 2));
+                x: max(0px, min(parent.width - self.width, parent.width * root.shown-progress - self.width / 2));
                 width: 14px;
                 height: 14px;
                 y: -5px;
                 border-radius: 7px;
                 background: #FFFFFF;
 
-                animate x { duration: Theme.motion-fast; easing: ease-out; }
+                animate x {
+                    duration: root.scrubbing ? 0ms : Theme.motion-fast;
+                    easing: ease-out;
+                }
             }
 
             TouchArea {
                 y: -18px;
                 height: 40px;
-                clicked => { root.seek(self.mouse-x / self.width); }
-                moved => { root.seek(self.mouse-x / self.width); }
+
+                // TouchArea has no press/release callbacks in this Slint
+                // version; `pressed` is a property, so its changes drive the
+                // drag: the bar previews locally while held and one seek goes
+                // out when the finger lifts.
+                changed pressed => {
+                    if (self.pressed) {
+                        root.scrubbing = true;
+                        root.scrub-position = max(0, min(1, self.mouse-x / self.width));
+                    } else if (root.scrubbing) {
+                        root.scrubbing = false;
+                        root.seek(root.scrub-position);
+                    }
+                }
+
+                moved => {
+                    if (root.scrubbing) {
+                        root.scrub-position = max(0, min(1, self.mouse-x / self.width));
+                    }
+                }
             }
         }
 
@@ -448,6 +539,14 @@ export component PlayerPage inherits Rectangle {
     // vanishing: `sheet-menu` keeps its content while `menu` is already 0.
     property <bool> sheet-shown: false;
     property <int> sheet-menu: 0;
+    // Rows in the open menu. A title can carry a dozen subtitle languages, so
+    // the list is capped and scrolls instead of running past the screen edge.
+    property <int> menu-rows: root.sheet-menu == 1 ? root.subtitle-labels.length : root.sheet-menu == 3 ? root.audio-labels.length : root.quality-labels.length;
+    property <length> menu-list-height: min(root.menu-rows * 46px, root.height * 0.6);
+    // The panel is only as tall as its rows need: a header, the list and the
+    // home-indicator inset. It used to reserve the whole transport bar on top
+    // of that, so a two-option menu was a screen-high wall.
+    property <length> menu-sheet-height: root.menu-list-height + 30px + Theme.space-3 + Theme.space-2 + Theme.safe-bottom;
 
     changed menu => {
         if (root.menu != 0) {
@@ -481,9 +580,7 @@ export component PlayerPage inherits Rectangle {
         // 90px and then cutting it off.
         y: root.height - self.height * root.sheet;
         width: 100%;
-        // Sized by the option count, then carried down to the screen's edge so
-        // the panel is a backdrop rather than a floating card.
-        height: (root.sheet-menu == 1 ? root.subtitle-labels.length : root.sheet-menu == 3 ? root.audio-labels.length : root.quality-labels.length) * 46px + 66px + root.bottom-bar + Theme.safe-bottom;
+        height: root.menu-sheet-height;
         border-radius: 22px;
         background: #000000F2;
         border-width: 1px;
@@ -498,67 +595,116 @@ export component PlayerPage inherits Rectangle {
             padding-bottom: Theme.space-2;
             spacing: 2px;
 
-            Text {
-                text: root.sheet-menu == 1 ? "Subtitles" : root.sheet-menu == 3 ? "Audio language" : "Quality";
-                color: Theme.text-secondary;
-                font-size: Theme.font-micro;
-                font-weight: Theme.weight-semibold;
-                height: 26px;
-                vertical-alignment: center;
-            }
+            HorizontalLayout {
+                height: 30px;
+                spacing: Theme.space-2;
 
-            if root.sheet-menu == 1 : VerticalLayout {
-                spacing: 2px;
-                for option[index] in root.subtitle-labels : PickerRow {
-                    label: option;
-                    selected: root.subtitle == index;
-                    selected-background: #FFFFFF14;
-                    clicked => { root.pick-subtitle(index); }
+                Text {
+                    text: root.sheet-menu == 1 ? "Subtitles" : root.sheet-menu == 3 ? "Audio language" : "Quality";
+                    color: Theme.text-secondary;
+                    font-size: Theme.font-micro;
+                    font-weight: Theme.weight-semibold;
+                    vertical-alignment: center;
+                    horizontal-stretch: 1;
+                }
+
+                // The same X as the other sheets, so every window closes the
+                // same way instead of only by tapping outside it.
+                Rectangle {
+                    width: 28px;
+                    height: 28px;
+                    border-radius: 14px;
+                    background: #FFFFFF1A;
+
+                    LineIcon {
+                        glyph: "M7 7 L17 17 M17 7 L7 17";
+                        tint: #FFFFFF;
+                        size: 12px;
+                        weight: 2px;
+                        x: (parent.width - self.width) / 2;
+                        y: (parent.height - self.height) / 2;
+                    }
+
+                    TouchArea {
+                        width: 100%;
+                        height: 100%;
+                        clicked => { root.open-menu(0); }
+                    }
                 }
             }
 
-            if root.sheet-menu == 2 : VerticalLayout {
-                spacing: 2px;
-                for option[index] in root.quality-labels : PickerRow {
-                    label: option;
-                    selected: root.quality == index;
-                    selected-background: #FFFFFF14;
-                    clicked => { root.pick-quality(index); }
+            // Each list is clipped and flickable, the same pattern the
+            // Settings picker uses: a title can carry more subtitle languages
+            // than fit above the bar, and rows below the edge must scroll into
+            // reach instead of growing the sheet off the screen.
+            if root.sheet-menu == 1 : Rectangle {
+                height: root.menu-list-height;
+                background: transparent;
+                clip: true;
+
+                subs-scroll := Flickable {
+                    width: 100%;
+                    height: 100%;
+                    content-width: self.width;
+                    content-height: subs-list.preferred-height;
+
+                    subs-list := VerticalLayout {
+                        spacing: 2px;
+                        for option[index] in root.subtitle-labels : PickerRow {
+                            label: option;
+                            selected: root.subtitle == index;
+                            selected-background: #FFFFFF14;
+                            clicked => { root.pick-subtitle(index); }
+                        }
+                    }
                 }
             }
 
-            if root.sheet-menu == 3 : VerticalLayout {
-                spacing: 2px;
-                for option[index] in root.audio-labels : PickerRow {
-                    label: option;
-                    selected: root.audio == index;
-                    selected-background: #FFFFFF14;
-                    clicked => { root.pick-audio(index); }
+            if root.sheet-menu == 2 : Rectangle {
+                height: root.menu-list-height;
+                background: transparent;
+                clip: true;
+
+                quality-scroll := Flickable {
+                    width: 100%;
+                    height: 100%;
+                    content-width: self.width;
+                    content-height: quality-list.preferred-height;
+
+                    quality-list := VerticalLayout {
+                        spacing: 2px;
+                        for option[index] in root.quality-labels : PickerRow {
+                            label: option;
+                            selected: root.quality == index;
+                            selected-background: #FFFFFF14;
+                            clicked => { root.pick-quality(index); }
+                        }
+                    }
                 }
             }
-        }
-    }
 
-    // Captions: a solid strip under the picture, above the bar (D34). The video
-    // surface is a layer above this window, so nothing drawn over the video
-    // rectangle would ever be seen.
-    if root.caption != "" : Rectangle {
-        y: root.height - self.height - (root.controls ? root.bottom-bar + Theme.safe-bottom : 0px);
-        width: 100%;
-        height: 40px;
-        background: #0A0A0C;
+            if root.sheet-menu == 3 : Rectangle {
+                height: root.menu-list-height;
+                background: transparent;
+                clip: true;
 
-        Text {
-            x: Theme.safe-left + Theme.space-4;
-            width: parent.width - Theme.safe-left - Theme.safe-right - Theme.space-4 * 2;
-            height: 100%;
-            text: root.caption;
-            color: #FFFFFF;
-            font-size: 14px;
-            horizontal-alignment: center;
-            vertical-alignment: center;
-            wrap: word-wrap;
-            overflow: elide;
+                audio-scroll := Flickable {
+                    width: 100%;
+                    height: 100%;
+                    content-width: self.width;
+                    content-height: audio-list.preferred-height;
+
+                    audio-list := VerticalLayout {
+                        spacing: 2px;
+                        for option[index] in root.audio-labels : PickerRow {
+                            label: option;
+                            selected: root.audio == index;
+                            selected-background: #FFFFFF14;
+                            clicked => { root.pick-audio(index); }
+                        }
+                    }
+                }
+            }
         }
     }
 
@@ -581,6 +727,7 @@ export component PlayerPage inherits Rectangle {
         VerticalLayout {
             width: 100%;
             height: 100%;
+            spacing: 18px;
 
             Rectangle { vertical-stretch: 1; background: transparent; }
 
@@ -594,6 +741,35 @@ export component PlayerPage inherits Rectangle {
                 vertical-alignment: center;
                 wrap: word-wrap;
                 max-lines: 3;
+            }
+
+            // The failure card covers the player bars, so it carries its own
+            // way out instead of leaving the user to discover system Back.
+            HorizontalLayout {
+                alignment: center;
+
+                back-pill := Rectangle {
+                    width: 132px;
+                    height: 40px;
+                    border-radius: 20px;
+                    background: back-touch.pressed ? #D9D9DE : #FFFFFF;
+
+                    Text {
+                        text: "Back";
+                        color: #000000;
+                        font-size: 14px;
+                        horizontal-alignment: center;
+                        vertical-alignment: center;
+                        width: 100%;
+                        height: 100%;
+                    }
+
+                    back-touch := TouchArea {
+                        width: 100%;
+                        height: 100%;
+                        clicked => { root.close(); }
+                    }
+                }
             }
 
             Rectangle { vertical-stretch: 1; background: transparent; }

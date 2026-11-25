@@ -6,7 +6,7 @@
 //! a `slint::Image`. A small map of decoded buffers keeps a page instant when it
 //! is opened again; the Slint models share those buffers rather than copying.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, VecDeque};
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 
@@ -17,7 +17,7 @@ use crate::tmdb::cache::DiskCache;
 
 /// Decoded images kept in memory, so going back to a page is instant instead
 /// of a disk read and a decode per card. Roughly 30 MB at the poster size.
-const MEMORY_ENTRIES: usize = 48;
+const MEMORY_ENTRIES: usize = 64;
 /// Decodes in flight at once. Higher just queues on the CPU and makes the grid
 /// arrive in clumps; this keeps it arriving continuously.
 const MAX_IN_FLIGHT: usize = 6;
@@ -73,7 +73,10 @@ pub enum Error {
 pub struct Loader {
     http: reqwest::Client,
     dir: Option<PathBuf>,
-    memory: Mutex<HashMap<String, Arc<Decoded>>>,
+    /// Decoded images plus the order they were inserted, so a full cache
+    /// evicts the single oldest entry instead of wiping everything (which is
+    /// what made scrolling a long row re-decode the same posters).
+    memory: Mutex<(HashMap<String, Arc<Decoded>>, VecDeque<String>)>,
     permits: Semaphore,
     /// One gate per URL currently being fetched, so concurrent callers share
     /// the work instead of each downloading and decoding the same image.
@@ -99,7 +102,7 @@ impl Loader {
         Self {
             http,
             dir,
-            memory: Mutex::new(HashMap::new()),
+            memory: Mutex::new((HashMap::new(), VecDeque::new())),
             permits: Semaphore::new(MAX_IN_FLIGHT),
             inflight: Mutex::new(HashMap::new()),
         }
@@ -110,22 +113,42 @@ impl Loader {
     }
 
     fn memory(&self, key: &str) -> Option<Arc<Decoded>> {
-        self.memory
-            .lock()
-            .ok()
-            .and_then(|memory| memory.get(key).cloned())
+        let Ok(mut memory) = self.memory.lock() else {
+            return None;
+        };
+        let value = memory.0.get(key).cloned();
+        // Touch recency on a hit so the oldest *unused* entry is evicted, not
+        // the oldest inserted one: a poster scrolled past and back stays cheap.
+        if value.is_some() {
+            if let Some(position) = memory.1.iter().position(|entry| entry.as_str() == key) {
+                let entry = memory.1.remove(position).unwrap();
+                memory.1.push_back(entry);
+            }
+        }
+        value
     }
 
     fn remember(&self, key: String, decoded: Arc<Decoded>) {
         let Ok(mut memory) = self.memory.lock() else {
             return;
         };
-        if memory.len() >= MEMORY_ENTRIES {
-            // A flush is cheaper than tracking recency, and a poster miss is
-            // only one disk read plus one decode.
-            memory.clear();
+        if memory.0.contains_key(&key) {
+            memory.0.insert(key.clone(), decoded);
+            if let Some(position) = memory.1.iter().position(|entry| entry.as_str() == key) {
+                memory.1.remove(position);
+            }
+            memory.1.push_back(key.clone());
+            return;
         }
-        memory.insert(key, decoded);
+        if memory.0.len() >= MEMORY_ENTRIES {
+            // Evict the single oldest entry instead of clearing the whole
+            // cache, so a long scroll never re-decodes every poster.
+            if let Some(oldest) = memory.1.pop_front() {
+                memory.0.remove(&oldest);
+            }
+        }
+        memory.1.push_back(key.clone());
+        memory.0.insert(key, decoded);
     }
 
     fn path_for(&self, url: &str) -> Option<PathBuf> {

@@ -145,7 +145,17 @@ pub fn start(ui: &MainWindow) {
     ui.on_discover_query_edited({
         let weak = weak.clone();
         move |text| {
-            let text = text.to_string();
+            let raw = text.to_string();
+            // A soft keyboard can commit a newline or a tab for its Enter key;
+            // neither belongs in a title query. If one arrived, put the cleaned
+            // text back so the field never shows it.
+            let text = sanitize(&raw);
+            if text != raw {
+                let cleaned = text.clone();
+                let _ = weak.upgrade_in_event_loop(move |ui| {
+                    ui.set_search_query(cleaned.into());
+                });
+            }
             {
                 let mut state = lock();
                 state.generation += 1;
@@ -155,6 +165,26 @@ pub fn start(ui: &MainWindow) {
                 *latest = text.clone();
             }
             debounce(weak.clone(), text);
+        }
+    });
+
+    let weak = ui.as_weak();
+    ui.on_discover_submitted({
+        let weak = weak.clone();
+        move || {
+            let Some(ui) = weak.upgrade() else { return };
+            // Enter means the query as typed, without the trailing space some
+            // IMEs append for the action, and without leading whitespace.
+            let text = sanitize(&ui.get_search_query()).trim().to_string();
+            ui.set_search_query(text.clone().into());
+            lock().query = text.clone();
+            if let Ok(mut latest) = pending().lock() {
+                *latest = text;
+            }
+            // Slint clears the caret; only the IME decides whether the keyboard
+            // is on screen.
+            crate::keyboard::hide();
+            reload(weak.clone());
         }
     });
 
@@ -479,28 +509,42 @@ async fn fetch(
     request: &Request,
 ) -> Result<(Vec<Title>, u32), tmdb::Error> {
     let filters = request.filters;
+    // One snapshot of the ranking choices for the whole page.
+    let config = crate::recommend::Config::current();
     if !request.query.trim().is_empty() {
+        // "snow bride 2013" is a title plus a year, not a title containing a
+        // year: TMDb's multi-search ignores the trailing token and sometimes
+        // misses the film entirely. Split it and filter on it below.
+        let (text, query_year) = split_query_year(&request.query);
         let list = ListRequest {
             kind: MediaKind::Movie,
             path: "search/multi".to_string(),
-            params: vec![("query".to_string(), request.query.trim().to_string())],
+            params: vec![("query".to_string(), text)],
         };
         let (titles, total_pages) = client.page(&list, request.page).await?;
         // Search has no server-side filter of any kind, so the parents-guide
-        // lookup and the ranking both run here.
+        // lookup runs here. It stays: the viewer asked to block mature titles.
         let titles = if request.mature {
             crate::mature::filter(client.clone(), titles).await
         } else {
             titles
         };
-        // Kind and year are the search-only filters; the rating floor lives in
-        // the ranker, so the rule is stated in exactly one place.
+        // A search is a lookup, not a recommendation. The rating floor, anime
+        // ban, watched filter and genre cap are discovery rules and must not
+        // hide an exact match (The Flash at 6.7, Snow Bride at 6.3). TMDb's
+        // relevance order is kept, with only kind/year and duplicates applied.
+        let mut seen = std::collections::HashSet::new();
         let filtered: Vec<Title> = titles
             .into_iter()
             .filter(|title| matches_kind(filters.kind, title.kind))
-            .filter(|title| matches_year(filters.year, title.year))
+            .filter(|title| match query_year {
+                Some(year) => title.year == Some(year),
+                None => matches_year(filters.year, title.year),
+            })
+            .filter(|title| seen.insert((title.id, title.kind)))
+            .take(PAGE_ITEMS)
             .collect();
-        return Ok((crate::recommend::rank(filtered, PAGE_ITEMS), total_pages));
+        return Ok((filtered, total_pages));
     }
 
     // Nothing chosen at all: what is popular in the US and the UK, because the
@@ -514,43 +558,74 @@ async fn fetch(
         && filters.rating == 0
         && filters.sort == 0;
     if default_view {
+        let markets = config.markets();
         let mut tasks = tokio::task::JoinSet::new();
-        for (market, region) in crate::home::HOME_REGIONS.iter().enumerate() {
+        for (market, region) in markets.iter().enumerate() {
             for kind in [MediaKind::Movie, MediaKind::Tv] {
                 let client = client.clone();
-                let list = crate::home::regional_popular(kind, region);
+                let list = crate::home::regional_popular(kind, region, config.min_rating);
                 let page = request.page;
-                tasks.spawn(async move { (market, client.page(&list, page).await) });
+                tasks.spawn(async move { (Some(market), client.page(&list, page).await) });
             }
             if request.page <= 1 {
                 for kind in [MediaKind::Movie, MediaKind::Tv] {
                     let client = client.clone();
-                    let list = crate::home::top_rated(kind, region);
-                    tasks.spawn(async move { (market, client.page(&list, 1).await) });
+                    let list = crate::home::top_rated(kind, region, config.min_rating);
+                    tasks.spawn(async move { (Some(market), client.page(&list, 1).await) });
                 }
             }
         }
-        let mut pools: [Vec<Title>; 2] = [Vec::new(), Vec::new()];
+        // The weekly trending feed belongs on the first page only: it is one
+        // finite list, and repeating it on every page would be a loop.
+        if request.page <= 1 {
+            for kind in [MediaKind::Movie, MediaKind::Tv] {
+                let client = client.clone();
+                let list = crate::home::trending(kind);
+                tasks.spawn(async move { (None, client.page(&list, 1).await) });
+            }
+        }
+        let mut pools: Vec<Vec<Title>> = vec![Vec::new(); markets.len()];
+        let mut hot: Vec<Title> = Vec::new();
         let mut total = 0u32;
         while let Some(joined) = tasks.join_next().await {
             match joined {
-                Ok((market, Ok((titles, count)))) => {
+                Ok((Some(market), Ok((titles, count)))) => {
                     total = total.max(count);
                     pools[market].extend(titles);
                 }
+                Ok((None, Ok((titles, _)))) => hot.extend(titles),
                 Ok((_, Err(error))) => log::warn!("discover failed: {error}"),
                 Err(error) => log::warn!("discover task failed: {error}"),
             }
         }
-        if !(pools[0].is_empty() && pools[1].is_empty()) {
-            let [us, uk] = pools;
-            let (us, uk) = if request.mature {
-                crate::mature::filter_pair(client.clone(), us, uk).await
+        if pools.iter().any(|pool| !pool.is_empty()) || !hot.is_empty() {
+            let pools = if request.mature {
+                crate::mature::filter_pools(client.clone(), pools).await
             } else {
-                (us, uk)
+                pools
+            };
+            let hot = if request.mature {
+                crate::mature::filter(client.clone(), hot).await
+            } else {
+                hot
             };
             let pages = total.max(1);
-            return Ok((crate::recommend::rank_home(us, uk, PAGE_ITEMS), pages));
+            let mut feeds: Vec<(Vec<Title>, f32)> = pools
+                .into_iter()
+                .enumerate()
+                .map(|(index, pool)| {
+                    (
+                        pool,
+                        if index == 0 {
+                            crate::recommend::HOME_MARKET_BONUS
+                        } else {
+                            0.0
+                        },
+                    )
+                })
+                .collect();
+            feeds.push((hot, crate::recommend::TRENDING_BONUS));
+            return Ok((crate::recommend::rank_feeds(feeds, PAGE_ITEMS, &config), pages));
         }
     }
 
@@ -579,7 +654,7 @@ async fn fetch(
         if filters.genre > 0 && genre_id.is_none() {
             continue;
         }
-        let params = discover_params(kind, filters, genre_id);
+        let params = discover_params(kind, filters, genre_id, config.min_rating);
         let list = crate::home::discover_request(kind, params);
 
         // Two TMDb pages feed one page on screen, so the ranker has twice the
@@ -642,7 +717,10 @@ async fn fetch(
 
     // Two TMDb pages were consumed for every one shown.
     let total_pages = pages.into_iter().min().unwrap_or(1).div_ceil(2).max(1);
-    Ok((crate::recommend::rank(merged, PAGE_ITEMS), total_pages))
+    Ok((
+        crate::recommend::rank_with(merged, PAGE_ITEMS, &config),
+        total_pages,
+    ))
 }
 
 /// Re-reads the watched store onto the cards on screen, so a finished title
@@ -664,6 +742,7 @@ fn discover_params(
     kind: MediaKind,
     filters: Filters,
     genre_id: Option<u32>,
+    min_rating: f32,
 ) -> Vec<(String, String)> {
     let mut params: Vec<(String, String)> = Vec::new();
     let (newest, year_key) = match kind {
@@ -676,9 +755,9 @@ fn discover_params(
         _ => params.push(("sort_by".into(), "popularity.desc".into())),
     }
 
-    // Nothing under seven stars, ever: the rating pills can raise the bar but
-    // never lower it (D69).
-    let floor = filters.min_rating().max(crate::recommend::MIN_RATING);
+    // The rating pills can raise the bar, but never lower it past the
+    // recommendation floor (D69).
+    let floor = filters.min_rating().max(min_rating);
     params.push(("vote_average.gte".into(), format!("{floor:.1}")));
     // A 7.0 from five votes is noise, so the pool needs a real audience. This
     // is the one vote floor for every sort, including "Top rated", where TMDb
@@ -726,12 +805,40 @@ fn discover_params(
     params
 }
 
+/// Keeps printable text only. A title query never contains a control
+/// character, and one arriving from an IME (a committed newline) would make the
+/// search miss.
+fn sanitize(text: &str) -> String {
+    text.chars().filter(|c| !c.is_control()).collect()
+}
+
 fn matches_kind(filter: usize, kind: MediaKind) -> bool {
     match filter {
         1 => kind == MediaKind::Movie,
         2 => kind == MediaKind::Tv,
         _ => true,
     }
+}
+
+/// `"snow bride 2013"` → `("snow bride", Some(2013))`. Only a trailing
+/// four-digit token that looks like a year is treated as one; a bare year is
+/// left alone because there is no title left to search for.
+fn split_query_year(query: &str) -> (String, Option<u16>) {
+    let mut words: Vec<&str> = query.split_whitespace().collect();
+    let mut year = None;
+    if words.len() > 1 {
+        if let Some(last) = words.last().copied() {
+            if last.len() == 4 && last.chars().all(|c| c.is_ascii_digit()) {
+                if let Ok(value) = last.parse::<u16>() {
+                    if (1880..=2100).contains(&value) {
+                        year = Some(value);
+                        words.pop();
+                    }
+                }
+            }
+        }
+    }
+    (words.join(" "), year)
 }
 
 fn matches_year(filter: usize, year: Option<u16>) -> bool {

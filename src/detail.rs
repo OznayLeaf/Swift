@@ -92,8 +92,20 @@ pub fn open(ui: &Weak<MainWindow>, id: u64, kind: MediaKind) {
     };
 
     OPEN.store(true, Ordering::Relaxed);
-    EPOCH.fetch_add(1, Ordering::Relaxed);
+    let epoch = EPOCH.fetch_add(1, Ordering::Relaxed) + 1;
     STATE.with(|state| *state.borrow_mut() = State::default());
+
+    // Warm the engine immediately, in parallel with the TMDb detail request:
+    // the scrape is the slow half, and the user is reading the page while it
+    // runs. Waiting for the detail response first cost that overlap.
+    match kind {
+        MediaKind::Movie => crate::player::prefetch(crate::player::Request::Movie { id }),
+        MediaKind::Tv => crate::player::prefetch(crate::player::Request::Episode {
+            id,
+            season: 1,
+            episode: 1,
+        }),
+    }
 
     // A show opens on its episode list; a film has only About.
     let start_tab = if kind == MediaKind::Tv { 1 } else { 0 };
@@ -118,13 +130,21 @@ pub fn open(ui: &Weak<MainWindow>, id: u64, kind: MediaKind) {
         match client.detail(id, kind).await {
             Ok(detail) => {
                 let _ = weak.upgrade_in_event_loop(move |ui| {
-                    apply_detail(&ui, detail);
+                    // Another title (or a close) happened while this request was
+                    // in flight: its page owns the screen now.
+                    if EPOCH.load(Ordering::Relaxed) != epoch {
+                        return;
+                    }
+                    apply_detail(&ui, detail, epoch);
                 });
             }
             Err(error) => {
                 log::warn!("detail {id} failed: {error}");
                 let message: SharedString = error.user_message().into();
                 let _ = weak.upgrade_in_event_loop(move |ui| {
+                    if EPOCH.load(Ordering::Relaxed) != epoch {
+                        return;
+                    }
                     ui.set_detail_loading(false);
                     ui.set_detail_error(message);
                 });
@@ -133,7 +153,7 @@ pub fn open(ui: &Weak<MainWindow>, id: u64, kind: MediaKind) {
     });
 }
 
-fn apply_detail(ui: &MainWindow, detail: Detail) {
+fn apply_detail(ui: &MainWindow, detail: Detail, epoch: u64) {
     let saved = crate::storage::watch_later::store().contains(detail.id, detail.kind);
     let seasons: Vec<SeasonChip> = detail
         .seasons
@@ -167,10 +187,10 @@ fn apply_detail(ui: &MainWindow, detail: Detail) {
     // The header shows the backdrop when TMDb has one; without artwork the
     // gradient alone is painted (D63).
     if let Some(path) = detail.backdrop_path.clone() {
-        load_backdrop(ui, path);
+        load_backdrop(ui, path, detail.id, epoch);
     }
     if kind == MediaKind::Tv {
-        load_season(ui, first_season);
+        load_season(ui, first_season, epoch);
     } else {
         // Warm the engine while the detail screen is on screen, so tapping
         // Watch returns from the engine's cache instead of scraping again.
@@ -243,7 +263,7 @@ fn format_duration(minutes: u32) -> String {
 }
 
 /// Loads the backdrop that fills the top of the page.
-fn load_backdrop(ui: &MainWindow, path: String) {
+fn load_backdrop(ui: &MainWindow, path: String, id: u64, epoch: u64) {
     let Some(loader) = crate::services::loader() else {
         return;
     };
@@ -253,6 +273,9 @@ fn load_backdrop(ui: &MainWindow, path: String) {
         match loader.load(&url, tmdb::BACKDROP_TARGET_WIDTH).await {
             Ok(decoded) => {
                 let _ = weak.upgrade_in_event_loop(move |ui| {
+                    if EPOCH.load(Ordering::Relaxed) != epoch {
+                        return;
+                    }
                     // A `slint::Image` is not `Send`, so it is converted here,
                     // on the UI thread, after the await.
                     let image = decoded.to_slint_image();
@@ -261,6 +284,11 @@ fn load_backdrop(ui: &MainWindow, path: String) {
                         let Some(detail) = state.detail.as_ref() else {
                             return;
                         };
+                        // The overlay may already show another title: never paint
+                        // this artwork onto it.
+                        if detail.id != id {
+                            return;
+                        }
                         ui.set_detail(detail_data(detail, image));
                     });
                 });
@@ -292,11 +320,11 @@ fn select_season(ui: &Weak<MainWindow>, number: i32) {
         ui.set_detail_episodes(ModelRc::new(VecModel::from(Vec::<EpisodeRow>::new())));
     });
     if let Some(ui) = ui.upgrade() {
-        load_season(&ui, season);
+        load_season(&ui, season, EPOCH.load(Ordering::Relaxed));
     }
 }
 
-fn load_season(ui: &MainWindow, season: u16) {
+fn load_season(ui: &MainWindow, season: u16, epoch: u64) {
     let (Some(client), Some(loader)) = (crate::services::client(), crate::services::loader()) else {
         return;
     };
@@ -332,6 +360,17 @@ fn load_season(ui: &MainWindow, season: u16) {
                 }
 
                 let _ = weak.upgrade_in_event_loop(move |ui| {
+                    if EPOCH.load(Ordering::Relaxed) != epoch {
+                        return;
+                    }
+                    // Another season may have been picked while this request was
+                    // in flight. Applying it anyway would show one season's
+                    // episodes under another season's chip, and Watch would
+                    // then play the wrong episode.
+                    let current = STATE.with(|state| state.borrow().season);
+                    if current != season {
+                        return;
+                    }
                     // STATE is thread-local: it must be written here, on the
                     // event loop thread, not on the resolving worker.
                     let entries: Vec<(u16, u16, String)> = episodes
@@ -345,7 +384,7 @@ fn load_season(ui: &MainWindow, season: u16) {
                         .iter()
                         .map(|episode| EpisodeRow {
                             number: episode.number as i32,
-                            title: episode.name.as_str().into(),
+                            title: episode_title(episode.number, &episode.name).into(),
                             meta: episode_meta(episode).into(),
                             still: Image::default(),
                             watched: watched.contains(
@@ -368,6 +407,16 @@ fn load_season(ui: &MainWindow, season: u16) {
                             return;
                         };
                         let _ = weak.upgrade_in_event_loop(move |ui| {
+                            if EPOCH.load(Ordering::Relaxed) != epoch {
+                                return;
+                            }
+                            // Episode numbers repeat across seasons, so a still
+                            // for the season that is no longer on screen would
+                            // otherwise land on the new season's row with the
+                            // same number.
+                            if STATE.with(|state| state.borrow().season) != season {
+                                return;
+                            }
                             let image = decoded.to_slint_image();
                             let model = ui.get_detail_episodes();
                             // A different season may be on screen by now, so
@@ -428,10 +477,44 @@ fn watch(ui: &Weak<MainWindow>, index: Option<usize>) {
     }
 
     let position = index.unwrap_or(0);
-    let Some((season, episode, name)) = episodes.get(position).cloned() else {
+    let Some((season, episode, _)) = episodes.get(position).cloned() else {
         set_toast(ui, "This season has no episodes yet");
         return;
     };
+    // Resume this exact episode when it was left part-way through. The store
+    // keeps one entry per show (the latest episode), so it only applies when
+    // the season and episode match the row that was tapped.
+    if let Some(entry) = crate::storage::progress::store().get(detail.id, MediaKind::Tv) {
+        if entry.season == Some(season)
+            && entry.episode == Some(episode)
+            && entry.fraction() > 0.0
+            && entry.fraction() < 0.95
+        {
+            log::info!(
+                "resuming S{season}E{episode} at {} ms",
+                entry.position_ms
+            );
+            crate::player::open_entry(ui, entry);
+            return;
+        }
+    }
+    let Some(target) = episode_target(&detail, &episodes, position) else {
+        set_toast(ui, "This season has no episodes yet");
+        return;
+    };
+    crate::player::open_target(ui, target, 0);
+}
+
+/// The player's target for one episode, with the rest of the season chained
+/// behind it. The player only knows the single target it was handed, so a
+/// one-hop chain left every episode after the first hand-off without a Next
+/// button: advancing once consumed the only "next" there was.
+fn episode_target(
+    detail: &Detail,
+    episodes: &[(u16, u16, String)],
+    position: usize,
+) -> Option<crate::player::Target> {
+    let (season, episode, name) = episodes.get(position)?.clone();
     let mut target = crate::player::Target::episode(
         detail.id,
         &detail.name,
@@ -440,17 +523,20 @@ fn watch(ui: &Weak<MainWindow>, index: Option<usize>) {
         episode,
         &name,
     );
-    if let Some((next_season, next_episode, next_name)) = episodes.get(position + 1).cloned() {
-        target.next = Some(Box::new(crate::player::Target::episode(
-            detail.id,
-            &detail.name,
-            detail.poster_path.clone(),
-            next_season,
-            next_episode,
-            &next_name,
-        )));
+    target.next = episode_target(detail, episodes, position + 1).map(Box::new);
+    Some(target)
+}
+
+/// "Pilot (1)": the row shows the episode's name with its number, because TMDb
+/// names alone ("Pilot", "Chapter One") repeat across a show and give no clue
+/// where in the season the row sits. A nameless episode still gets a label.
+fn episode_title(number: u16, name: &str) -> String {
+    let name = name.trim();
+    if name.is_empty() {
+        format!("Episode {number}")
+    } else {
+        format!("{name} ({number})")
     }
-    crate::player::open_target(ui, target, 0);
 }
 
 fn episode_meta(episode: &tmdb::Episode) -> String {
@@ -532,5 +618,19 @@ pub extern "system" fn Java_cc_swift_MainActivity_nativeHandleBack(
         1
     } else {
         0
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::episode_title;
+
+    #[test]
+    fn episode_rows_show_the_number_after_the_name() {
+        assert_eq!(episode_title(1, "Pilot"), "Pilot (1)");
+        assert_eq!(episode_title(12, "  Chapter One "), "Chapter One (12)");
+        // TMDb sometimes ships an episode with no name at all.
+        assert_eq!(episode_title(4, ""), "Episode 4");
+        assert_eq!(episode_title(4, "   "), "Episode 4");
     }
 }

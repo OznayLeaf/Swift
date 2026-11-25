@@ -33,10 +33,15 @@ export component MainWindow inherits Window {
     // The blurred artwork behind every page: the featured slide on Home, the
     // title's own backdrop while its detail page is open.
     in-out property <image> backdrop;
-    // The previous backdrop, painted underneath while the new one fades in, so
-    // a slide change dissolves instead of cutting (D51).
+    // The previous backdrop, painted on top while it dissolves away. The new
+    // artwork is already fully opaque underneath, so a slide change shifts its
+    // colours into the next slide's palette instead of cutting (D51).
     in-out property <image> backdrop-prev;
-    property <float> backdrop-fade: 1;
+    property <float> backdrop-old: 0;
+    // 0 while the old layer is put back in place, then the dissolve duration:
+    // setting opacity with an animated duration would otherwise animate the
+    // reset too, which is what flashed the old image for a frame.
+    property <duration> backdrop-old-time: 0ms;
 
     // ---------------------------------------------------------------- home ---
     in-out property <[HeroData]> home-hero;
@@ -77,6 +82,8 @@ export component MainWindow inherits Window {
     in-out property <bool> search-focus: false;
 
     callback discover-query-edited(string);
+    // Enter: trim the query, hide the keyboard and search immediately.
+    callback discover-submitted;
     callback discover-more;
     callback discover-open-filter;
     callback discover-close-filter;
@@ -94,6 +101,16 @@ export component MainWindow inherits Window {
     in-out property <int> caption-choice: 0;
     in-out property <[string]> audio-labels;
     in-out property <[string]> caption-labels;
+    in-out property <string> quality-value: "Auto";
+    in-out property <string> min-rating-value: "7.0+";
+    in-out property <bool> include-anime: false;
+    in-out property <string> market-value: "US, then UK";
+    in-out property <string> ranking-value: "Balanced";
+    in-out property <string> variety-value: "Up to 2 per genre";
+    in-out property <[string]> tune-labels;
+    in-out property <int> tune-choice: 0;
+    in-out property <string> tune-title: "";
+    in-out property <string> tune-hint: "";
     in-out property <int> settings-picker: 0;
     in-out property <string> engine-status: "Starting";
     in-out property <string> engine-detail: "";
@@ -104,6 +121,8 @@ export component MainWindow inherits Window {
     callback settings-open-picker(int);
     callback settings-close-picker;
     callback settings-pick(int);
+    callback settings-anime(bool);
+    callback settings-reset-recommendations;
 
     // -------------------------------------------------------------- detail ---
     in-out property <bool> detail-open: false;
@@ -178,20 +197,26 @@ export component MainWindow inherits Window {
         visible: !root.player-open;
         background: Theme.bg;
 
-        Image {
-            source: root.backdrop-prev;
-            width: 100%;
-            height: 100%;
-            image-fit: cover;
-        }
-
+        // The new artwork is the base layer, always opaque.
         Image {
             source: root.backdrop;
             width: 100%;
             height: 100%;
             image-fit: cover;
-            opacity: root.backdrop-fade;
-            animate opacity { duration: Theme.motion-hero; easing: ease-in-out; }
+        }
+
+        // The outgoing artwork sits over it and dissolves away, so the colours
+        // of the two slides blend rather than swap.
+        Image {
+            source: root.backdrop-prev;
+            width: 100%;
+            height: 100%;
+            image-fit: cover;
+            opacity: root.backdrop-old;
+            animate opacity {
+                duration: root.backdrop-old-time;
+                easing: ease-in-out;
+            }
         }
 
 
@@ -202,9 +227,11 @@ export component MainWindow inherits Window {
         }
     }
 
-    // Any new backdrop restarts the dissolve from transparent.
+    // Any new backdrop restarts the dissolve: the old layer is brought fully
+    // back in one frame (no animation), then faded away over the next tick.
     changed backdrop => {
-        root.backdrop-fade = 0;
+        root.backdrop-old-time = 0ms;
+        root.backdrop-old = 1;
         fade-timer.running = true;
     }
 
@@ -212,8 +239,9 @@ export component MainWindow inherits Window {
         interval: 16ms;
         running: false;
         triggered => {
-            root.backdrop-fade = 1;
             fade-timer.running = false;
+            root.backdrop-old-time = Theme.animations ? 700ms : 0ms;
+            root.backdrop-old = 0;
         }
     }
 
@@ -265,7 +293,7 @@ export component MainWindow inherits Window {
                 focus-search <=> root.search-focus;
 
                 query-edited(text) => { root.discover-query-edited(text); }
-                search-submitted => { root.discover-query-edited(root.search-query); }
+                search-submitted => { root.discover-submitted(); }
                 more => { root.discover-more(); }
                 open-filter => { root.discover-open-filter(); }
                 close-filter => { root.discover-close-filter(); }
@@ -284,6 +312,16 @@ export component MainWindow inherits Window {
                 caption: root.caption-choice;
                 audio-labels: root.audio-labels;
                 caption-labels: root.caption-labels;
+                quality-value: root.quality-value;
+                min-rating-value: root.min-rating-value;
+                include-anime: root.include-anime;
+                market-value: root.market-value;
+                ranking-value: root.ranking-value;
+                variety-value: root.variety-value;
+                tune-labels: root.tune-labels;
+                tune-choice: root.tune-choice;
+                tune-title: root.tune-title;
+                tune-hint: root.tune-hint;
                 picker: root.settings-picker;
                 engine-status: root.engine-status;
                 engine-detail: root.engine-detail;
@@ -294,6 +332,8 @@ export component MainWindow inherits Window {
                 open-picker(which) => { root.settings-open-picker(which); }
                 close-picker => { root.settings-close-picker(); }
                 pick(index) => { root.settings-pick(index); }
+                set-anime(value) => { root.settings-anime(value); }
+                reset-recommendations => { root.settings-reset-recommendations(); }
             }
         }
 

@@ -84,6 +84,10 @@ pub fn refresh(ui: &Weak<MainWindow>) {
             let weak = ui.clone();
             let loader = loader.clone();
             let id = entry.id as i32;
+            // TMDb ids are only unique per kind: a film and a show can share
+            // one, and patching by id alone would paint the film's artwork on
+            // the show's card in this mixed row.
+            let kind = entry.kind.code();
             crate::app::runtime().spawn(async move {
                 let Ok(decoded) = loader.load(&url, crate::tmdb::POSTER_TARGET_WIDTH).await else {
                     return;
@@ -91,7 +95,7 @@ pub fn refresh(ui: &Weak<MainWindow>) {
                 let _ = weak.upgrade_in_event_loop(move |ui| {
                     let image = decoded.to_slint_image();
                     let row = ui.get_home_continue();
-                    crate::cards::edit_cards(&row.items, id, None, |poster| {
+                    crate::cards::edit_cards(&row.items, id, Some(kind), |poster| {
                         poster.poster = image.clone();
                     });
                 });

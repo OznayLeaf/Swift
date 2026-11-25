@@ -4,12 +4,25 @@ import { ShelfCard } from "poster_card.slint";
 
 // A horizontal shelf: a heading, then a flickable strip of poster cards. The
 // strip keeps a page-wide content width so it can scroll past both edges.
+//
+// The page around it scrolls vertically, and a gesture must move one of the two,
+// never both. Slint's Flickables each own their own axis, so a diagonal swipe
+// used to pan the shelf *and* scroll the page. A shelf therefore reports every
+// pan to Home (`panning`), which switches its own vertical scrolling off until
+// the shelf has been still for a round; a vertical scroll never pans the strip,
+// because the page's Flickable takes that gesture before the shelf sees it.
 export component RowView inherits VerticalLayout {
     in property <string> heading;
     in property <[Poster]> items;
     callback open(int);
+    // True from the first pixel the strip pans to just after it stops.
+    callback panning(bool);
 
     spacing: Theme.space-3;
+
+    property <int> moves: 0;
+    property <int> seen: 0;
+    property <bool> active: false;
 
     HorizontalLayout {
         padding-left: Theme.safe-left + Theme.space-4;
@@ -34,15 +47,42 @@ export component RowView inherits VerticalLayout {
             + root.items.length * 132px
             + max(0, root.items.length - 1) * Theme.space-3;
         content-height: self.height;
+        interactive: true;
+        // Touch only: dragging with a mouse is not a thing on the phone, and
+        // it kept the desktop preview from selecting text sensibly.
+        mouse-drag-pan-enabled: false;
 
-        cards := HorizontalLayout {
-            spacing: Theme.space-3;
-            padding-left: Theme.safe-left + Theme.space-4;
-            padding-right: Theme.safe-right + Theme.space-4;
+        // Any movement of the strip — the finger or the fling after it — is this
+        // shelf owning the gesture. Home stays put while it is.
+        changed content-x => {
+            root.moves += 1;
+            root.active = true;
+            root.panning(true);
+        }
 
-            for item[index] in root.items : ShelfCard {
-                data: item;
-                clicked => { root.open(index); }
+        // Cards are placed absolutely instead of in a layout: the strip is not
+        // re-laid-out while it is being dragged, so a long shelf flicks without
+        // the small layout pauses a wide HorizontalLayout cost on every frame.
+        for item[index] in root.items : ShelfCard {
+            x: Theme.safe-left + Theme.space-4 + index * (132px + Theme.space-3);
+            y: 0;
+            data: item;
+            clicked => { root.open(index); }
+        }
+    }
+
+    // A quiet round hands the gesture back. Rounds are counted rather than the
+    // timer being restarted from inside its own callback, which does not
+    // reliably push the deadline out.
+    Timer {
+        interval: 140ms;
+        running: root.active;
+        triggered => {
+            if (root.moves == root.seen) {
+                root.active = false;
+                root.panning(false);
+            } else {
+                root.seen = root.moves;
             }
         }
     }

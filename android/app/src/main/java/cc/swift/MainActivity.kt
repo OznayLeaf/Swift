@@ -2,11 +2,13 @@ package cc.swift
 
 import android.app.NativeActivity
 import android.content.Intent
+import android.content.res.Configuration
 import android.os.Build
 import android.os.Bundle
 import android.util.Log
 import android.view.KeyEvent
 import android.view.WindowInsets
+import android.view.inputmethod.InputMethodManager
 
 /**
  * Thin Android helper (architecture.md §3): the activity that hosts the Rust +
@@ -37,6 +39,7 @@ class MainActivity : NativeActivity() {
         // A live path for insets (rotation, cutout changes) …
         window.decorView.setOnApplyWindowInsetsListener { _, insets ->
             publishInsets(insets)
+            PlayerBridge.relayout()
             insets
         }
         window.decorView.requestApplyInsets()
@@ -56,12 +59,31 @@ class MainActivity : NativeActivity() {
         // otherwise stay on screen as garbled text and artwork.
         window.decorView.postDelayed({ nativeRepaint() }, 120)
         window.decorView.postDelayed({ nativeRepaint() }, 900)
+        PlayerBridge.relayout()
     }
 
     override fun onStop() {
         // Never keep decoding in the background (architecture.md §10).
         PlayerBridge.onActivityStop()
         super.onStop()
+    }
+
+    /**
+     * The activity survives a rotation (`configChanges`), and the window does
+     * not hand its insets to the view again afterwards. The safe-area tokens
+     * therefore kept the portrait values while the player was in landscape, and
+     * its title and back button sat about 25 dp too low. Read them again once
+     * the new geometry is in place, and recut the video surface for it.
+     */
+    override fun onConfigurationChanged(newConfig: Configuration) {
+        super.onConfigurationChanged(newConfig)
+        window.decorView.postDelayed({
+            // `rootWindowInsets` is the window's own; `currentWindowMetrics`
+            // describes the display, which would inset a window that already
+            // sits clear of the cutout a second time.
+            window.decorView.rootWindowInsets?.let { publishInsets(it) }
+            PlayerBridge.relayout()
+        }, 200)
     }
 
     /**
@@ -80,6 +102,20 @@ class MainActivity : NativeActivity() {
         // Gesture navigation routes Back here on this API level.
         if (!nativeHandleBack()) {
             super.onBackPressed()
+        }
+    }
+
+    /**
+     * Dismisses the soft keyboard. Slint's clear-focus() alone does not hide the
+     * IME on Android, so pressing Enter used to leave the keyboard covering the
+     * results the user had just asked for. Called from Rust on the UI thread.
+     */
+    fun hideKeyboard() {
+        val view = window.decorView
+        view.post {
+            getSystemService(InputMethodManager::class.java)
+                ?.hideSoftInputFromWindow(view.windowToken, 0)
+            view.clearFocus()
         }
     }
 

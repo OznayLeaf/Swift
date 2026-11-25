@@ -99,6 +99,36 @@ pub struct StreamSource {
     pub kind: String,
     #[serde(default)]
     pub streamable: bool,
+    /// Audio languages the engine could prove this exact file carries: the
+    /// container's track tags for a progressive file, the manifest's audio
+    /// renditions for HLS, or the dub named in the URL when a backend ships one
+    /// file per language. Empty means "not known before playback".
+    #[serde(default)]
+    pub audio: Vec<String>,
+    /// The provider's own line, kept for logs and for a menu hint.
+    #[serde(default)]
+    pub label: String,
+    /// `avc`, `hevc`, `av1` or empty. At equal resolution the universally
+    /// decodable codec is tried first; a phone without HEVC then costs seconds
+    /// instead of the whole episode never starting.
+    #[serde(default)]
+    pub codec: String,
+    /// Every rendition height an HLS master offers. The quality menu lists all
+    /// of them, not only the one Media3 happens to be showing.
+    #[serde(default)]
+    pub heights: Vec<u32>,
+    /// Audio codecs the engine could read from the file (`aac`, `ac3`, …).
+    ///
+    /// Kept for the report and for preferring a source whose sound this device
+    /// can decode; the player never assumes a codec is unsupported without the
+    /// decoder saying so.
+    #[serde(default)]
+    pub audio_codecs: Vec<String>,
+    /// Request headers the CDN requires (`Referer` on VidLink's files, for
+    /// one). Without them a perfectly good 1080p file answers 403 to the
+    /// player, so the source carries them to Kotlin.
+    #[serde(default)]
+    pub headers: std::collections::HashMap<String, String>,
 }
 
 impl StreamSource {
@@ -122,4 +152,8 @@ pub struct ResolvedMedia {
     pub sources: Vec<StreamSource>,
     #[serde(default)]
     pub subtitles: Vec<SubtitleTrack>,
+    /// The title's own language from TMDb (`"en"`, `"hi"`, …). The player
+    /// prefers it over any dub and falls back to English.
+    #[serde(default)]
+    pub original_language: String,
 }

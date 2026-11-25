@@ -34,10 +34,12 @@ pub const SEVERE: u8 = 3;
 /// twenty titles, so this is more than a page needs.
 const BATCH: usize = 24;
 
-/// The switch blocks at "Mild" and above, as asked: "if it's mild or higher,
-/// block it".
+/// The switch blocks "Moderate" and above. It began at "Mild", but IMDb's
+/// Mild covers ordinary PG-13/TV-14 innuendo (The Flash's sex & nudity is
+/// "Mild"), so it hid mainstream titles from search and the shelves — the
+/// filter's job is mature content, not a family film.
 pub fn blocks(severity: u8) -> bool {
-    severity >= MILD
+    severity >= MODERATE
 }
 
 /// IMDb's five words, as a rank.
@@ -51,30 +53,44 @@ pub fn severity_of(text: &str) -> Option<u8> {
     }
 }
 
-#[derive(Debug, Default, Serialize, Deserialize)]
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
 struct File {
     #[serde(default)]
     version: u32,
+    /// IMDb id → Sex & Nudity severity.
     #[serde(default)]
     items: HashMap<String, u8>,
+    /// IMDb ids whose guide has no Sex & Nudity entry, with when we asked.
+    /// Without this an unrated title is re-queried on every launch, and the
+    /// round trip to IMDb is about a second even for a single id (measured).
+    /// Additive, so a version-1 file still loads.
+    #[serde(default)]
+    unrated: HashMap<String, i64>,
 }
 
 const FILE_NAME: &str = "parental.json";
 const VERSION: u32 = 1;
+/// A guide can be filled in later, so an empty answer is remembered for three
+/// days rather than forever: short enough that a guide published this week is
+/// picked up soon, long enough that a launch does not pay for it again.
+const UNRATED_TTL: i64 = 3 * 24 * 60 * 60;
 
 fn path() -> Option<PathBuf> {
     crate::storage::dir().map(|dir| dir.join(FILE_NAME))
 }
 
-fn levels() -> &'static Mutex<HashMap<String, u8>> {
-    static LEVELS: OnceLock<Mutex<HashMap<String, u8>>> = OnceLock::new();
+fn levels() -> &'static Mutex<File> {
+    static LEVELS: OnceLock<Mutex<File>> = OnceLock::new();
     LEVELS.get_or_init(|| {
-        let items = path()
+        let file = path()
             .and_then(|path| crate::storage::read_json::<File>(&path))
-            .map(|file| file.items)
             .unwrap_or_default();
-        log::info!("parental guide cache: {} titles rated", items.len());
-        Mutex::new(items)
+        log::info!(
+            "parental guide cache: {} titles rated, {} without a rating",
+            file.items.len(),
+            file.unrated.len()
+        );
+        Mutex::new(file)
     })
 }
 
@@ -83,35 +99,58 @@ pub fn cached(imdb_id: &str) -> Option<u8> {
     levels()
         .lock()
         .unwrap_or_else(|poison| poison.into_inner())
+        .items
         .get(imdb_id)
         .copied()
 }
 
-fn remember(found: &HashMap<String, u8>) {
-    if found.is_empty() {
+/// True when asking about this id again cannot tell us anything new: it is
+/// rated, or IMDb had no rating for it recently enough.
+pub fn known(imdb_id: &str) -> bool {
+    let file = levels().lock().unwrap_or_else(|poison| poison.into_inner());
+    if file.items.contains_key(imdb_id) {
+        return true;
+    }
+    file.unrated
+        .get(imdb_id)
+        .map(|asked| crate::storage::unix_now() - asked < UNRATED_TTL)
+        .unwrap_or(false)
+}
+
+fn remember(found: &HashMap<String, u8>, unrated: &[String]) {
+    if found.is_empty() && unrated.is_empty() {
         return;
     }
+    let now = crate::storage::unix_now();
     let (snapshot, changed) = {
-        let mut levels = levels().lock().unwrap_or_else(|poison| poison.into_inner());
+        let mut file = levels().lock().unwrap_or_else(|poison| poison.into_inner());
         let mut changed = false;
         for (id, level) in found {
-            if levels.get(id) != Some(level) {
-                levels.insert(id.clone(), *level);
+            if file.items.get(id) != Some(level) {
+                file.items.insert(id.clone(), *level);
+                changed = true;
+            }
+            // A title that has a rating is no longer "unrated".
+            if file.unrated.remove(id).is_some() {
                 changed = true;
             }
         }
-        (levels.clone(), changed)
+        for id in unrated {
+            if !file.items.contains_key(id) {
+                file.unrated.insert(id.clone(), now);
+                changed = true;
+            }
+        }
+        let mut snapshot = file.clone();
+        snapshot.version = VERSION;
+        (snapshot, changed)
     };
     // A lookup that only repeats what is already cached rewrites nothing.
     if !changed {
         return;
     }
     if let Some(path) = path() {
-        let file = File {
-            version: VERSION,
-            items: snapshot,
-        };
-        if let Err(error) = crate::storage::write_json_atomic(&path, &file) {
+        if let Err(error) = crate::storage::write_json_atomic(&path, &snapshot) {
             log::warn!("could not write the parental cache: {error}");
         }
     }
@@ -119,70 +158,120 @@ fn remember(found: &HashMap<String, u8>) {
 
 /// One GraphQL request per batch of IMDb ids. Missing ids are simply absent
 /// from the answer, which is exactly what the caller treats as "unknown".
+///
+/// The batches run together: a page of eighty titles used to pay four request
+/// latencies in series, and this is one of the first things a cold start waits
+/// for (measured: 5.0 s to rank Discover's first page before this change).
 pub async fn lookup(http: &reqwest::Client, ids: &[String]) -> HashMap<String, u8> {
-    let mut found: HashMap<String, u8> = HashMap::new();
+    let mut tasks = tokio::task::JoinSet::new();
     for chunk in ids.chunks(BATCH) {
-        let mut query = String::from("query{");
-        for (index, id) in chunk.iter().enumerate() {
-            let _ = write!(
-                query,
-                "t{index}: title(id: \"{id}\") {{ parentsGuide {{ categories {{ category {{ id }} severity {{ text }} }} }} }}"
-            );
-        }
-        query.push('}');
+        let http = http.clone();
+        let chunk = chunk.to_vec();
+        tasks.spawn(async move { fetch_batch(&http, &chunk).await });
+    }
 
-        let response = http
-            .post(ENDPOINT)
-            .header("content-type", "application/json")
-            .header("x-imdb-client-name", "imdb-web-next")
-            .json(&serde_json::json!({ "query": query }))
-            .send()
-            .await;
-
-        let body = match response {
-            Ok(response) if response.status().is_success() => match response.text().await {
-                Ok(body) => body,
-                Err(error) => {
-                    log::warn!("IMDb parental guide body failed: {error}");
-                    continue;
-                }
-            },
-            Ok(response) => {
-                log::warn!("IMDb parental guide returned HTTP {}", response.status());
-                continue;
+    let mut found: HashMap<String, u8> = HashMap::new();
+    let mut unrated: Vec<String> = Vec::new();
+    while let Some(joined) = tasks.join_next().await {
+        match joined {
+            Ok(Answer { levels, unrated: none }) => {
+                found.extend(levels);
+                unrated.extend(none);
             }
-            Err(error) => {
-                log::warn!("IMDb parental guide failed: {error}");
-                continue;
-            }
-        };
-
-        match parse(&body, chunk) {
-            Ok(levels) => found.extend(levels),
-            Err(error) => log::warn!("could not parse the IMDb parental guide: {error}"),
+            Err(error) => log::warn!("IMDb parental guide task failed: {error}"),
         }
     }
-    remember(&found);
+    remember(&found, &unrated);
     found
+}
+
+/// One batch's answer: the severities it proved, and the ids whose guide has no
+/// Sex & Nudity entry (so they need not be asked about again for a while).
+struct Answer {
+    levels: HashMap<String, u8>,
+    unrated: Vec<String>,
+}
+
+/// One batched query for at most `BATCH` ids; an empty answer on any failure, so
+/// a single bad batch leaves the titles it covers unknown rather than blocking.
+async fn fetch_batch(http: &reqwest::Client, chunk: &[String]) -> Answer {
+    let mut query = String::from("query{");
+    for (index, id) in chunk.iter().enumerate() {
+        let _ = write!(
+            query,
+            "t{index}: title(id: \"{id}\") {{ parentsGuide {{ categories {{ category {{ id }} severity {{ text }} }} }} }}"
+        );
+    }
+    query.push('}');
+
+    let response = http
+        .post(ENDPOINT)
+        .header("content-type", "application/json")
+        .header("x-imdb-client-name", "imdb-web-next")
+        .json(&serde_json::json!({ "query": query }))
+        .send()
+        .await;
+
+    let body = match response {
+        Ok(response) if response.status().is_success() => match response.text().await {
+            Ok(body) => body,
+            Err(error) => {
+                log::warn!("IMDb parental guide body failed: {error}");
+                return Answer::empty();
+            }
+        },
+        Ok(response) => {
+            log::warn!("IMDb parental guide returned HTTP {}", response.status());
+            return Answer::empty();
+        }
+        Err(error) => {
+            log::warn!("IMDb parental guide failed: {error}");
+            return Answer::empty();
+        }
+    };
+
+    match parse(&body, chunk) {
+        Ok(answer) => answer,
+        Err(error) => {
+            log::warn!("could not parse the IMDb parental guide: {error}");
+            Answer::empty()
+        }
+    }
+}
+
+impl Answer {
+    fn empty() -> Self {
+        Self {
+            levels: HashMap::new(),
+            unrated: Vec::new(),
+        }
+    }
 }
 
 /// The `Sex & Nudity` severity out of one batched answer. Aliases are matched
 /// back to ids by position, so a missing title never shifts the rest.
-fn parse(body: &str, ids: &[String]) -> Result<HashMap<String, u8>, serde_json::Error> {
+///
+/// A title IMDb answered without a Sex & Nudity rating is reported as unrated,
+/// whether its guide is empty or missing entirely: asking again in a few days
+/// is enough, and until then the title is kept, which is what an unanswered
+/// title was already treated as.
+fn parse(body: &str, ids: &[String]) -> Result<Answer, serde_json::Error> {
     let value: serde_json::Value = serde_json::from_str(body)?;
-    let mut found = HashMap::new();
+    let mut answer = Answer::empty();
     let Some(data) = value.get("data").and_then(|data| data.as_object()) else {
-        return Ok(found);
+        return Ok(answer);
     };
     for (index, id) in ids.iter().enumerate() {
-        let Some(categories) = data
+        let categories = data
             .get(&format!("t{index}"))
             .and_then(|title| title.get("parentsGuide"))
             .and_then(|guide| guide.get("categories"))
-            .and_then(|categories| categories.as_array())
-        else {
+            .and_then(|categories| categories.as_array());
+        let Some(categories) = categories else {
+            answer.unrated.push(id.clone());
             continue;
         };
+        let mut rated = false;
         for category in categories {
             let key = category
                 .get("category")
@@ -198,11 +287,15 @@ fn parse(body: &str, ids: &[String]) -> Result<HashMap<String, u8>, serde_json::
                 .and_then(|text| text.as_str())
                 .unwrap_or_default();
             if let Some(level) = severity_of(text) {
-                found.insert(id.clone(), level);
+                answer.levels.insert(id.clone(), level);
+                rated = true;
             }
         }
+        if !rated {
+            answer.unrated.push(id.clone());
+        }
     }
-    Ok(found)
+    Ok(answer)
 }
 
 #[cfg(test)]
@@ -219,9 +312,11 @@ mod tests {
     }
 
     #[test]
-    fn blocks_from_mild_up() {
+    fn blocks_from_moderate_up() {
         assert!(!blocks(NONE));
-        assert!(blocks(MILD));
+        // Mild is ordinary PG-13 innuendo, not mature content.
+        assert!(!blocks(MILD));
+        assert!(blocks(MODERATE));
         assert!(blocks(SEVERE));
     }
 
@@ -240,9 +335,23 @@ mod tests {
             "tt2".to_string(),
             "tt3".to_string(),
         ];
-        let found = parse(body, &ids).expect("parse");
-        assert_eq!(found.get("tt1"), Some(&MODERATE));
-        assert_eq!(found.get("tt2"), None);
-        assert_eq!(found.get("tt3"), Some(&NONE));
+        let answer = parse(body, &ids).expect("parse");
+        assert_eq!(answer.levels.get("tt1"), Some(&MODERATE));
+        assert_eq!(answer.levels.get("tt2"), None);
+        assert_eq!(answer.levels.get("tt3"), Some(&NONE));
+        // tt2 has no guide at all; it is remembered as unrated so the next
+        // launch does not ask IMDb about it again, and the two rated ids are
+        // obviously not unrated.
+        assert_eq!(answer.unrated, vec!["tt2".to_string()]);
+    }
+
+    #[test]
+    fn a_guide_without_a_sex_rating_is_remembered_as_unrated() {
+        let body = r#"{"data":{"t0":{"parentsGuide":{"categories":[
+            {"category":{"id":"VIOLENCE"},"severity":{"text":"Mild"}}]}}}}"#;
+        let ids = vec!["tt9".to_string()];
+        let answer = parse(body, &ids).expect("parse");
+        assert!(answer.levels.is_empty());
+        assert_eq!(answer.unrated, vec!["tt9".to_string()]);
     }
 }

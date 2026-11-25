@@ -1,4 +1,5 @@
 import org.gradle.api.tasks.Exec
+import java.util.Properties
 
 // Media3 (ExoPlayer) renders video into an Android SurfaceView; Slint draws the
 // controls on top (architecture.md §10). Pinned to the current stable release.
@@ -19,6 +20,12 @@ val rustAbis: List<String> =
         ?.filter { it.isNotEmpty() }
         ?: listOf("arm64-v8a", "x86_64")
 
+// Release signing: keystore.properties (android/, gitignored) describes one key.
+val keystoreProperties = Properties().apply {
+    val file = rootProject.file("keystore.properties")
+    if (file.exists()) file.inputStream().use { load(it) }
+}
+
 android {
     namespace = "cc.swift"
     compileSdk = 36
@@ -30,16 +37,31 @@ android {
         minSdk = 26
         targetSdk = 36
         versionCode = 1
-        versionName = "0.1.0"
+        versionName = "1.0.0"
 
         ndk {
             abiFilters += rustAbis
         }
     }
 
+    signingConfigs {
+        if (keystoreProperties.isNotEmpty()) {
+            create("release") {
+                storeFile = rootProject.file(keystoreProperties.getProperty("storeFile"))
+                storePassword = keystoreProperties.getProperty("storePassword")
+                keyAlias = keystoreProperties.getProperty("keyAlias")
+                keyPassword = keystoreProperties.getProperty("keyPassword")
+            }
+        }
+    }
+
     buildTypes {
         release {
             isMinifyEnabled = false
+            // A release APK must be signed to install. The key lives outside
+            // version control (see android/.gitignore); without it Gradle
+            // produces an unsigned APK instead of failing the build.
+            signingConfig = signingConfigs.findByName("release")
         }
     }
 
@@ -60,7 +82,14 @@ android {
 
     packaging {
         jniLibs {
-            useLegacyPackaging = false
+            // Deflate the native libraries inside the APK. Storing them (the
+            // default with useLegacyPackaging = false) page-aligns each .so and
+            // made the release APK 173 MB, ~77 % of it the two libnode.so
+            // copies. With legacy packaging they are compressed and extracted
+            // once at install time (extractNativeLibs=true), which costs a
+            // slower first install and the extracted copies on disk in exchange
+            // for a much smaller download. Loading is unchanged.
+            useLegacyPackaging = true
         }
     }
 }
@@ -145,6 +174,7 @@ val engineBundle = tasks.register<Exec>("engineBundle") {
     commandLine("node", "build.mjs")
     dependsOn(fetchNodeRuntime)
     inputs.dir(File(cargoRoot, "engine/patches"))
+    inputs.dir(File(cargoRoot, "engine/resolvers"))
     inputs.file(File(cargoRoot, "engine/main.js"))
     inputs.file(File(cargoRoot, "engine/build.mjs"))
     outputs.dir(engineAssets)

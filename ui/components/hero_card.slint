@@ -11,6 +11,9 @@ export component HeroCard inherits Rectangle {
     in property <int> count: 1;
     callback watch;
     callback open;
+    // A horizontal swipe across the artwork: 1 = towards the next banner,
+    // -1 = towards the previous one.
+    callback swiped(int);
 
     height: 384px;
     border-radius: Theme.radius-hero;
@@ -54,12 +57,33 @@ export component HeroCard inherits Rectangle {
         background: @linear-gradient(180deg, #0A0A0C00 6%, #0A0A0C99 46%, #0A0A0C 82%);
     }
 
-    // Tapping the artwork opens the title. It sits under the button, and later
-    // siblings win input, so the pill keeps its own tap.
-    TouchArea {
+    // Tapping the artwork opens the title; dragging it sideways is a swipe. It
+    // sits under the button, and later siblings win input, so the pill keeps its
+    // own tap. The two are told apart by how far the finger travelled, so a
+    // swipe never opens the title as well.
+    property <length> press-x: 0px;
+    property <length> last-x: 0px;
+
+    artwork := TouchArea {
         width: 100%;
         height: 100%;
-        clicked => { root.open(); }
+
+        changed pressed => {
+            if (self.pressed) {
+                root.press-x = self.mouse-x;
+                root.last-x = self.mouse-x;
+            } else if (Math.abs(root.last-x - root.press-x) > 12px) {
+                root.swiped(root.last-x < root.press-x ? 1 : -1);
+            }
+        }
+
+        moved => { root.last-x = self.mouse-x; }
+
+        clicked => {
+            if (Math.abs(root.last-x - root.press-x) < 16px) {
+                root.open();
+            }
+        }
     }
 
     VerticalLayout {

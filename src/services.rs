@@ -13,20 +13,32 @@ pub fn init() {
     if CLIENT.get().is_some() {
         return;
     }
-    match Client::new(
-        DEFAULT_TMDB_TOKEN.to_string(),
-        crate::paths::catalog_cache(),
-    ) {
-        Ok(client) => {
-            let loader = Arc::new(Loader::new(
-                client.http().clone(),
-                crate::paths::image_cache(),
-            ));
-            let _ = CLIENT.set(Arc::new(client));
-            let _ = LOADER.set(loader);
+    // Retrying a few times costs nothing (Client::new only builds the HTTP
+    // client) and keeps the app from starting with no catalog because of a
+    // transient TLS or filesystem hiccup.
+    for attempt in 1..=3 {
+        match Client::new(
+            DEFAULT_TMDB_TOKEN.to_string(),
+            crate::paths::catalog_cache(),
+        ) {
+            Ok(client) => {
+                let loader = Arc::new(Loader::new(
+                    client.http().clone(),
+                    crate::paths::image_cache(),
+                ));
+                let _ = CLIENT.set(Arc::new(client));
+                let _ = LOADER.set(loader);
+                return;
+            }
+            Err(error) => {
+                log::warn!("could not build the TMDb client (attempt {attempt}/3): {error}");
+                if attempt < 3 {
+                    std::thread::sleep(std::time::Duration::from_millis(50));
+                }
+            }
         }
-        Err(error) => log::error!("could not build the TMDb client: {error}"),
     }
+    log::error!("TMDb client unavailable after retries; catalog will not load");
 }
 
 pub fn client() -> Option<Arc<Client>> {

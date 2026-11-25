@@ -165,7 +165,14 @@ export component DiscoverPage inherits Rectangle {
     // The panel itself runs all the way to the bottom of the screen; only its
     // last row is held above the pill.
     property <length> sheet-top: Theme.safe-top + 44px;
-    property <length> sheet-height: root.height - root.sheet-top;
+    // As tall as the filter groups really are: with everything collapsed the
+    // panel is a compact card, and it grows only as groups are opened (capped
+    // at the screen, where the list scrolls).
+    property <length> sheet-height: min(
+        root.height - root.sheet-top,
+        Theme.space-4 + 30px + Theme.space-3 + options.preferred-height + Theme.space-3
+            + root.nav-clearance + Theme.space-3
+    );
 
     property <bool> kind-expanded: false;
     property <bool> genre-expanded: false;
@@ -320,11 +327,27 @@ export component DiscoverPage inherits Rectangle {
                     font-size: 15px;
                     vertical-alignment: center;
                     single-line: true;
+                    // Editing never paints a selection: the IME re-selects the
+                    // word it is composing, which read as the field highlighting
+                    // the characters being deleted.
+                    selection-background-color: transparent;
+                    selection-foreground-color: transparent;
                     edited => { root.query-edited(root.query); }
-                    accepted => { root.search-submitted(); }
+                    // Enter also means "search": drop the soft keyboard, since the
+                    // results are what the user came for.
+                    accepted => {
+                        search-input.clear-focus();
+                        root.search-submitted();
+                    }
                 }
 
-                if root.query == "" : Text {
+                // Drawn only while the field is empty and unfocused. The
+                // hint used to depend on the bound query alone, and the IME's
+                // first keystroke reaches the scene before the property does,
+                // so it flashed over freshly typed text. A focused field never
+                // shows it, which removes that race entirely.
+                Text {
+                    visible: search-input.text == "" && !search-input.has-focus;
                     x: Theme.space-4 + 19px + Theme.space-2;
                     width: parent.width - self.x - Theme.space-3;
                     height: 100%;

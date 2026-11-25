@@ -234,7 +234,7 @@ pub fn start(ui: slint::Weak<MainWindow>) {
 pub fn push_insets() {
     let Some(ui) = crate::app::ui() else { return };
     let (top, bottom, left, right) = current_insets();
-    log::debug!("safe-area insets: top={top} bottom={bottom}");
+    log::debug!("safe-area insets: top={top} bottom={bottom} left={left} right={right}");
     let _ = ui.upgrade_in_event_loop(move |ui| {
         let theme = ui.global::<Theme>();
         theme.set_safe_top(top);

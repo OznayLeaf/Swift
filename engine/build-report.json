@@ -1,10 +1,10 @@
 {
-  "generatedAt": "2026-11-12T09:56:06.667Z",
+  "generatedAt": "2026-11-25T09:01:39.444Z",
   "cinepro": {
     "repo": "https://github.com/cinepro-org/core.git",
-    "ref": "main-ecbc12d",
-    "commit": "ecbc12d8bd971642cd4135ea8bc96824a8b6f789",
-    "framework": "1.1.22",
+    "ref": "main",
+    "commit": "98ba005f75d2675877774f5a676b3bc1c4150c27",
+    "framework": "1.1.26",
     "nodeEngine": "nodejs-mobile 24.20.0-0"
   },
   "cache": "memory (no Redis: no server, no URL, no client)",
@@ -27,6 +27,10 @@
         "class": "Fmovies4U"
       },
       {
+        "id": "fshare",
+        "class": "FsharetvProvider"
+      },
+      {
         "id": "icefy",
         "class": "IcefyProvider"
       },
@@ -41,6 +45,14 @@
       {
         "id": "streammafia",
         "class": "StreamMafiaProvider"
+      },
+      {
+        "id": "tulnex",
+        "class": "TulnexProvider"
+      },
+      {
+        "id": "vidapi",
+        "class": "VidApiProvider"
       },
       {
         "id": "videasy",
@@ -75,11 +87,12 @@
     "no_child_process": true,
     "no_browser_automation": true,
     "manifest_sniffing": true,
-    "ssrf_guard": true
+    "ssrf_guard": true,
+    "tv_show_title": true
   },
   "bundle": {
     "path": "android/app/src/main/assets/engine/bundle.js",
-    "bytes": 1747392,
-    "sha256": "37a9ed3c9eef356cf6a537fd5a341a89715ec59a341b16fa8c7cd51bd88f182b"
+    "bytes": 5356337,
+    "sha256": "7fd5a91e6b7425c30e88d7037a16b6424c5dc86d0586aca35a6cb1f7d511d051"
   }
 }

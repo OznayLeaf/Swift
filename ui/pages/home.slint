@@ -1,6 +1,6 @@
 import { Theme } from "../theme.slint";
 import { CatalogRow, HeroData } from "../data.slint";
-import { HeroCard } from "../components/hero_card.slint";
+import { HeroPager } from "../components/hero_pager.slint";
 import { RowView } from "../components/row.slint";
 import { LineIcon } from "../components/icons.slint";
 
@@ -28,6 +28,10 @@ export component HomePage inherits Rectangle {
     opacity: root.enter;
     animate enter { duration: Theme.motion-slow; easing: ease-out; }
 
+    // True while a shelf is panning: the page stops scrolling vertically then,
+    // so one gesture moves either the shelf or the page, never both.
+    private property <bool> shelf-panning: false;
+
     // One shot. Setting an animated property on every tick restarts its
     // animation, so `running: root.enter < 1` never became false and the page
     // repainted at 60 fps for as long as it was open.
@@ -41,14 +45,7 @@ export component HomePage inherits Rectangle {
         }
     }
 
-    // The banner rotates on its own while the page is open.
-    Timer {
-        interval: 7s;
-        running: root.hero.length > 1;
-        triggered => {
-            root.hero-index = Math.mod(root.hero-index + 1, root.hero.length);
-        }
-    }
+    // The banner's swipe handling and rotation live in HeroPager.
 
     // Whoever paints the backdrop follows the visible slide, including when a
     // slide's blurred artwork lands after the carousel already moved on.
@@ -56,7 +53,7 @@ export component HomePage inherits Rectangle {
     changed hero => { root.hero-changed(root.hero-index); }
 
     Flickable {
-        interactive: true;
+        interactive: !root.shelf-panning;
         content-width: self.width;
         content-height: content.preferred-height;
 
@@ -109,81 +106,27 @@ export component HomePage inherits Rectangle {
                 }
             }
 
-            // The banner is a pager: swipe left or right to change slide. A
-            // SwipeGestureHandler reports the gesture and the strip animates to
-            // the chosen slide; while the finger is down the strip follows it,
-            // so the motion reads as a drag rather than a button press.
-            if root.hero.length > 0 : hero-box := Rectangle {
-                height: 384px;
-                background: transparent;
-                clip: true;
-
-                property <length> slide: root.width - Theme.safe-left - Theme.safe-right - Theme.space-4 * 2;
-                property <length> step: self.slide + Theme.space-3;
-                property <int> last: root.hero.length - 1;
-
-                swipe := SwipeGestureHandler {
-                    handle-swipe-left: true;
-                    handle-swipe-right: true;
-
-                    swiped => {
-                        if (self.current-position.x < self.pressed-position.x - 36px) {
-                            root.hero-index = min(root.hero-index + 1, hero-box.last);
-                        } else if (self.current-position.x > self.pressed-position.x + 36px) {
-                            root.hero-index = max(root.hero-index - 1, 0);
-                        }
-                    }
-
-                    strip := Rectangle {
-                        property <length> offset: -root.hero-index * hero-box.step;
-                        animate offset { duration: Theme.motion-hero; easing: ease-out; }
-                        property <length> swipe-offset: 0;
-
-                        x: Theme.safe-left + Theme.space-4 + self.offset + self.swipe-offset;
-                        width: hero-box.step * root.hero.length;
-                        height: hero-box.height;
-                        background: transparent;
-
-                        states [
-                            swiping when swipe.swiping : {
-                                // Follow the finger, but no further than one
-                                // slide: the ends have nowhere to go.
-                                swipe-offset: max(
-                                    -hero-box.step,
-                                    min(
-                                        hero-box.step,
-                                        swipe.current-position.x - swipe.pressed-position.x,
-                                    ),
-                                );
-                                out {
-                                    animate swipe-offset { duration: 240ms; easing: ease-out; }
-                                }
-                            }
-                        ]
-
-                        for item[i] in root.hero : HeroCard {
-                            x: i * hero-box.step;
-                            width: hero-box.slide;
-                            data: item;
-                            index: i;
-                            count: root.hero.length;
-                            watch => { root.hero-watch(); }
-                            open => { root.hero-open(); }
-                        }
-                    }
-                }
+            // The banner is a real pager: the strip follows the finger and
+            // keeps its momentum, then snaps to the nearest slide.
+            if root.hero.length > 0 : HeroPager {
+                items: root.hero;
+                index <=> root.hero-index;
+                watch => { root.hero-watch(); }
+                open => { root.hero-open(); }
             }
 
             if root.continue-row.items.length > 0 : RowView {
                 heading: root.continue-row.heading;
                 items: root.continue-row.items;
                 open(card) => { root.continue-open(card); }
+                panning(active) => { root.shelf-panning = active; }
             }
 
             for row[index] in root.rows : RowView {
                 heading: row.heading;
                 items: row.items;
                 open(card) => { root.open(row.heading, card); }
+                panning(active) => { root.shelf-panning = active; }
             }
 
             if root.loading && root.rows.length == 0 && root.hero.length == 0 : HorizontalLayout {

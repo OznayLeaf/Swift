@@ -91,6 +91,21 @@ class EngineService : Service() {
     }
 
     /**
+     * The user closed Swift from Recents. Nothing may keep the engine (and with
+     * it the whole Node runtime) alive in the background, and Node cannot be
+     * stopped once started, so the ":engine" process has to end. Deleting the
+     * running config also means the next launch starts a fresh session instead
+     * of reusing a token that belongs to a dead process.
+     */
+    override fun onTaskRemoved(rootIntent: Intent?) {
+        super.onTaskRemoved(rootIntent)
+        Log.i(TAG, "task removed; ending the engine process")
+        runCatching { File(filesDir, "engine/running.txt").delete() }
+        stopSelf()
+        android.os.Process.killProcess(android.os.Process.myPid())
+    }
+
+    /**
      * Copies assets/engine/{bundle.js,bundle.sha256} into files/engine/ when the
      * hash changed (first run or an app update), so the engine always runs the
      * bundle that shipped with this APK.

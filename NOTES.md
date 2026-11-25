@@ -771,3 +771,730 @@ and the emulator's software GL makes timing unrepresentative.
   from the source, but the wakeup count was not captured before the change, so no number is reported.
 - The single-flight image gate is proven by construction (`inflight` map) and by a clean cold start;
   the fetch counter that would show "one network fetch per poster instead of two" was not instrumented.
+
+## Phase 8 — the movie-loading profile
+
+The first thing a user sees is Home's shelves and Discover's grid, so that is what was profiled: app start
+to "grid has titles", by timestamping the existing log lines on the emulator. The answer was not what the
+code suggested. Catalog *fetches* were never the problem; **the mature filter was 80 % of the wait**, and
+the catalog cache was doing the same work three times.
+
+| Stage (cold install, app data cleared) | Before | After |
+|---|---|---|
+| App paths logged → `discover page 1: 20 titles` | **6.04 s** | **1.98 s / 2.77 s** (two runs) |
+| Home TV shelf, 20 titles: `mature filter: … in` | 3.11 s | 0.93–1.21 s |
+| Home movie shelf, 20 titles | 2.90 s | 0.93–1.33 s |
+| Discover's 80-title pool | 4.99 s | 1.31–2.34 s cold, **34 ms** warm |
+| `am start -W` TotalTime, cold | 2034 ms | 505–880 ms |
+| Warm launch → first grid page (warm target, same device) | 1.11 s | **0.13 s** |
+
+Caveats, stated because they matter. The original-build figures come from the **first launch on a freshly
+booted emulator**, so they also paid cold DNS/TLS/OS-cache costs that later runs did not: the cold-start
+comparison is an upper bound on the improvement, not a clean A/B. The warm row's 1.11 s is not the original
+build either — it is the intermediate build with D88–D92 but before D93, which is the only code difference
+between those two numbers, so *that* pair is a clean comparison of the last change. The per-stage mature
+filter numbers are what the work was aimed at: a page of twenty went from ~2.9–3.1 s to ~0.9–1.2 s cold and
+**22–35 ms** warm.
+
+### Decisions
+
+- **D88 — Catalog cache I/O is async.** `tmdb::cache` uses `tokio::fs` (`read_to_string`, `metadata`, `write`,
+  `rename`, `remove_file`) instead of `std::fs`. Every catalog request previously did a synchronous file read
+  and a sync rename-then-write on one of two runtime worker threads.
+- **D89 — Four runtime workers, not two.** Catalog, image-decode and mature-filter tasks shared a 2-thread
+  pool, so one slow filter starved the poster decodes. `worker_threads(4)` in `app.rs`.
+- **D90 — One catalog body per key per session, and one fetch per key.** `tmdb::client` keeps up to 96 bodies
+  in memory (dropped wholesale past that, which costs file reads and never requests), remembers disk hits,
+  and gates each cache key so callers that race share one round trip. Home's hero, both Home shelves and
+  Discover ask for the same four regional lists at startup: that used to be three fetches of each.
+- **D91 — One continuous `external_ids` pool, 24 wide.** `mature::CONCURRENCY` 16 → 24 so a page of twenty is
+  one wave, and `keep` no longer waits for a whole chunk to drain: a slow lookup does not hold finished slots
+  idle.
+- **D92 — The IMDb parental batches run together.** `parental::lookup` spawns every 24-id batch on a
+  `JoinSet` instead of awaiting them in series; an 80-title pool used to pay four request latencies one after
+  another.
+- **D93 — An empty parental answer is remembered for three days.** `parental::File` gains an additive
+  `unrated` map (`{id: asked_unix}`), and `mature::keep` asks only about ids that are neither rated nor
+  recently answered. Titles IMDb has no guide for were re-queried on **every** launch; that single round trip
+  was the last ~0.8–1.0 s before Discover's first page. The TTL is short on purpose: a guide published later
+  is picked up within three days, and until then the title is kept — which is exactly how an unanswered title
+  was already treated. A version-1 `parental.json` still loads (`#[serde(default)]`).
+- **D94 — The hero backdrop's blur runs on the worker, not the UI thread.** `Decoded::blurred` downscales and
+  box-filters a 1080px buffer; it was computed inside an `upgrade_in_event_loop` closure.
+- **D95 — The image memory cache is a real LRU.** A hit touches recency, an insert goes to the back, and only
+  the oldest entry is dropped (it used to clear the whole cache when full, then keep insertion order).
+  `MEMORY_ENTRIES` 48 → 64.
+- **D96 — The HTTP client pools connections.** `pool_max_idle_per_host(32)`, `pool_idle_timeout(90 s)`,
+  `tcp_keepalive(60 s)`, and the `http2` feature is enabled. A cold start makes dozens of requests to two
+  hosts within a second.
+- **D97 — A body in memory keeps the age of its file.** D90 first stamped every remembered body with the
+  moment it was read, so the offline fallback — a body that may be months old — looked fresh for a whole
+  TTL and the next ask was answered from memory instead of retrying TMDb. `DiskCache::read_any` and
+  `read_fresh` now return `(body, age)` from the file's timestamp, and `Client::remember` takes that age and
+  stores `Instant::now() - age`; an age the monotonic clock cannot express is not kept at all. A
+  disk-fresh body therefore stops being fresh when its file does, and a stale one never blocks a retry.
+- **D98 — Enter in the search field drops the keyboard.** `accepted` on the Discover `TextInput` now calls
+  `clear-focus()` before `search-submitted`. Enter means "search": the results are the answer, so leaving
+  the soft keyboard covering half of them is just something to dismiss by hand. Slint clears focus with
+  the IME, so the keyboard goes down without touching the query.
+
+- **D99 — The search hint is tied to focus, not to the query.** The Discover placeholder was drawn from
+  `root.query == ""`, and the first key of a word reaches the scene before the bound property does, so the
+  hint painted over the first letter for a frame — the flash that came and went. It is now
+  `search-input.text == "" && !search-input.has-focus`: a focused field never shows it, and the text the
+  widget itself holds is checked, not a copy that lags behind the IME.
+- **D100 — The engine answers when the sources stop growing.** `resolveExternal` used to `await Promise.all`
+  over ten adapters, so one slow backend held every already-probed source for its full 18 s timeout. The
+  collection is now a mutable set that `build()` reads at any time, probes start as each adapter answers,
+  and the response goes out once nothing new has arrived for 2.5 s (hard cap 9 s). The 2.5 s is there so a
+  backend that answered a second ago has its probes (an HLS source counts only once its playlist answered)
+  in the answer; an answer with zero sources while the scrape is still running is never sent — that is the
+  case where waiting is strictly better, so it falls through to the complete scrape. A partial answer is
+  marked `complete: false` and carries a `pending` promise for the full scrape; the gate does not cache the
+  partial body (a pinned partial list would hide the 1080p files for ten minutes) and instead stores the
+  complete merge when it lands, so the next open is a hit. `aggregate()` is also single-flight per route:
+  the detail-screen prefetch and the Watch tap used to start two fan-outs and wait for the slower one.
+  `build()` copies sources instead of deleting `subtitles`/`reliability` through them, so the second build
+  still sees the same list.
+- **D101 — Ranking asks the device which codecs it has.** Kotlin reports `MediaCodecList` as
+  `{"video":[...],"audio":[...]}` (`codecSupport()`), Rust caches it once (`device_codecs()`), and
+  `rank_sources` puts video-decodable and audio-decodable sources ahead of height. This is the Interstellar
+  case on the emulator: all five sources were 1080p HEVC 10-bit, so every one of them failed
+  `NO_EXCEEDS_CAPABILITIES` and the first choice spent the whole first-frame guard before falling back. An
+  empty or unknown list keeps the old order exactly.
+- **D102 — The Audio menu lists what can be heard.** Each audio track now carries `decodable` from the same
+  decoder list, only decodable tracks are menu rows (`Session::audio_menu` maps a row back to the player's
+  track index), and the preferred-language pick is chosen from that menu. A source whose sound the device
+  cannot decode is retried only when *no* track is decodable (the old silent-playback path), not merely
+  because nothing is selected. At READY with nothing selected, Kotlin picks the first decodable track
+  itself so silence is not shown while waiting for the retry.
+- **D103 — Every source is a Quality step.** `Session.qualities: Vec<u32>` became `quality_steps:
+  Vec<QualityStep>`, one per ranked source (`rank` = position in the fallback order) plus any rendition the
+  playing stream offers (`rank: None`). Picking a step whose `rank` differs from the playing one switches to
+  that source first and then caps, so the second 1080p provider is a real menu row, labelled `1080p · host`
+  only when two steps share a height.
+- **D104 — The hero warms the engine, and a show's hero opens its detail.** `on_hero_changed` prefetches
+  the visible title (movie id, or season 1 episode 1 for a show) instead of waiting for the detail screen,
+  and `on_home_hero_watch` opens the detail screen for `MediaKind::Tv` — it used to call `open_movie` with a
+  show id, which asked the engine for a movie that does not exist.
+
+### Verified
+
+| Check | Result |
+|---|---|
+| `cargo ndk -t x86_64-linux-android build` | Finished, 2 pre-existing dead-code warnings only |
+| `cargo ndk -t x86_64 test --lib -- --test-threads=1` on the emulator | **40 passed, 0 failed** |
+| `./gradlew :app:assembleDebug -PrustAbis=x86_64` | BUILD SUCCESSFUL in 5m 4s, EXIT=0 |
+| Cold install → Home + Discover | Same titles as before: `kept 3 of 20`, `kept 11 of 20`, `kept 35 of 80`, `discover page 1: 20 titles, 279 pages` |
+| Caches after a cold browse | 27 posters in `cache/images`, 91 bodies in `cache/tmdb` |
+| Logs | No `AndroidRuntime`, no panic, no `TMDb returned HTTP 4xx/5xx` on either run |
+
+### Verified — loading (D100, D104), search hint (D99), audio (D101, D102), quality (D103)
+
+| Check | Result |
+|---|---|
+| `cargo ndk -t x86_64-linux-android build` | Finished in 27.7 s, the 2 pre-existing dead-code warnings only |
+| `./gradlew :app:assembleDebug -PrustAbis=x86_64` | BUILD SUCCESSFUL, APK installed on `emulator-5554` |
+| Engine fan-out, desktop harness on the same adapters | Inception partial **3.7 s** / full 8.4 s · Interstellar **3.6 s** / 8.2 s · The Dark Knight **4.1 s** / 8.4 s · Project Hail Mary **2.6 s** / 11.4 s. Full answers carried 3–7 sources where the early one had 1; the partial body is not cached, the complete merge is. |
+| Cached open on the emulator | Interstellar from Continue Watching: `resolved=11 ms prepare=514 ms` against 6.7–19.1 s for the same titles before (the hero prefetch of D104 had filled the cache). |
+| Cold open on the emulator | Rings of Power S1E2 `resolved=12615 ms frame=15820 ms`. The emulator's adapter network is far slower than the desktop's, so the empty-partial guard waited for the full scrape; no speedup was measured for this title on this network. |
+| Search hint | Typing `dune`: field shows the text, no hint. Empty + focused: caret only. Empty + Enter (unfocused): "Search movies and shows" is back. Three screenshots. |
+| TV hero | Watch Now on two different TV heroes opened the show's detail screen (Family Guy, Shetland), not a movie. |
+| Audio | `audio tracks: en/E-AC-3!, hi/E-AC-3! selected=0 preferred=en` — the `!` marks the emulator's missing E-AC-3 decoder; the AAC source then logs `ready: playing audio=en/AAC` and `selecting audio track 0 for preference en`. |
+| Device codecs | `device decoders: video=av1,avc,hevc,vp9 audio=aac,flac,mp3,opus,vorbis` — AAC is decodable on the emulator, E-AC-3/AC-3 are not, which is what the `!` rows follow from. |
+
+**Menus, verified on screen this round:** the touch coordinate space is the portrait base (1080×2400) while
+the app renders landscape (rotation 1), so the buttons are reached with rotated coordinates. With that,
+both menus opened and were captured:
+- **Quality menu** (Toy Story 5): `Auto`, then `1080p · video-downloads.googleusercontent.com`,
+  `1080p · cee4a5cf74935f8a680f710564b4282f.r2.cloudflarestorage.com`,
+  `1080p · video-downloads.googleusercontent.com`, `1080p · pixeldrain.dev` — repeated heights carry the
+  `· host` suffix (D103).
+- **Audio menu**: opened and a track was picked — logcat records `audio: Eng` /
+  `audio selected index=1 language=en` (D102). The Audio rows list only decodable tracks on titles that
+  have one; titles whose sources are E-AC-3-only fall back to listing every track (the emulator has no
+  E-AC-3 decoder), which is the documented fallback, not a silent-play regression.
+
+No frame-time improvement was measured for a cold scrape on the emulator; the measured speeds are the cached
+open and the engine's own fan-out.
+
+### Not verified / still open
+
+- The blur relocation (D94) was checked visually afterwards, on a windowed emulator: the app-wide blurred
+  backdrop is present and the Home composition is intact (`hero-blur.png`). There is no *pixel diff*
+  against the pre-move build, because no screenshot of it was ever taken (that run was headless): the
+  evidence is "the blurred layer renders and is blurred", not "byte-identical to before".
+- Measured on that screenshot: adjacent-pixel difference is **0.25** across the blurred backdrop strip
+  behind the header, against **3.02** on the sharp hero artwork and **6.39** on a sharp poster — so the layer
+  really is blurred, not sharp artwork under the scrim.
+- Sampling happened once per build, not as a repeated benchmark; the emulator's software GL and shared host
+  CPU make absolute numbers noisy (cold runs varied 1.98–2.77 s).
+- `mature::keep` still resolves `external_ids` per title rather than per list; TMDb has no bulk endpoint for
+  it, so the only lever left there is caching (done) and concurrency (done).
+- Poster decoding itself was not profiled: the emulator's software decode is not representative of a phone
+  GPU, and no frame timing was captured. The image changes (D95) are cache-behaviour fixes, not decode work.
+
+## Release 1.0.0 — review pass, fixes, signed APK
+
+The first shipping build. This pass was a bug hunt over the whole app plus a few
+loading-time wins that fell out of it; nothing was rewritten.
+
+### Decisions
+
+- **D105 — an empty resolve is retried once, and only once.** `StreamProvider::get`
+  turns an empty source list into `ProviderError::Empty`, so the old retry check
+  (`Ok(media) if media.sources.is_empty()`) could never fire: every \"no sources\"
+  answer went straight to the error page. The check now accounts for `Empty` too.
+  A second retry was tried and removed: each attempt is a full engine scrape, so
+  two retries turned a definite empty answer into a 24 s wait. One retry after
+  600 ms still catches a transient blip without doubling the failure time.
+- **D106 — the latency probe authenticates.** Source URLs are the engine's
+  loopback proxy, which sits behind the `X-Swift-Token` gate. The ranking probe
+  sent no token, got `403`, recorded no latency and silently kept the old order.
+  It now adds the token for loopback URLs (only those), and the probe timeout is
+  450 ms. Single-source lists skip probing entirely.
+- **D107 — a detail response never paints onto another title.** `open` captures
+  its epoch and both the detail and the season/episode-still callbacks check it
+  before writing. Backdrop loads also check the id. Previously a slow response
+  for a closed or superseded title could replace the page the user was reading.
+- **D108 — episodes resume.** The detail page's Watch button and episode rows
+  always started at 0:00; only Continue Watching resumed. The tapped episode now
+  looks up its own progress entry (same show *and* same season/episode) and
+  resumes at the saved position.
+- **D109 — the detail screen warms the engine immediately.** The prefetch used to
+  wait for the TMDb detail response, which serialised the slow engine scrape
+  behind a TMDb round trip. It now starts on tap, in parallel with the detail
+  request.
+- **D110 — a successful Home load clears the offline banner.** `Retry` repopulated
+  the shelves but left \"You're offline\" on screen until the next launch;
+  `publish` now clears it.
+- **D111 — search is search, not a recommendation row.** The Discover text query
+  ran through `recommend::rank_with`, so the 7.0 rating floor, the anime ban, the
+  watched filter and the genre cap applied to what the user typed. "The Flash"
+  (7.7 TV / 6.6 film) and "Snow Bride" (6.3) were simply deleted from their own
+  results. The query path now keeps TMDb relevance order and applies only the
+  kind/year/duplicate filters. A trailing year is split off and used as a year
+  filter: `snow bride 2013` searches `snow bride` for 2013.
+- **D112 — the mature filter starts at Moderate, not Mild.** IMDb files The Flash
+  (both the 2014 show and the 2023 film) as *Mild*, so a `severity >= MILD`
+  block hid the title the user had just searched for. `parental::blocks` now
+  blocks from `MODERATE`, which still hides the titles the filter exists for but
+  stops swallowing ordinary network TV. This knowingly overrides the earlier
+  "mild or higher" choice; it is a one-line change to put back.
+- **D113 — an undecodable audio track no longer kills the source.** An E-AC-3
+  episode (`Rings of Power` S1E1, `ERROR_CODE_DECODER_INIT_FAILED`) made ExoPlayer
+  fail the whole source, and the app walked through every remaining source and
+  closed the player. The bridge now recognises an audio decoder-init failure,
+  disables the audio renderer and re-prepares **the same source**, so the episode
+  plays silently instead of failing. `setEnableDecoderFallback(true)` is on, the
+  audio rescue only tries mimes the device reported as decodable, and the audio
+  menu is emptied rather than keeping the previous source's tracks.
+- **D114 — running out of sources keeps the player open.** Total exhaustion used
+  to `close()` the player: the user was thrown back to the detail page with no
+  explanation. It now stays on the player's error page, "This title isn't
+  available right now.", with a Back pill.
+- **D115 — TV episodes were resolved with the episode name as the show name.**
+  The vendored OMSS framework's `validateTVEpisode` returned
+  `title: episodeData.name`, and `getMediaObject('tv', …)` hands that to every
+  provider, which searches by `media.title`. So GoT S1E1 asked fourteen
+  providers for a show called "Winter Is Coming" and every one returned
+  nothing — no TV episode in the app could resolve, while films worked. Fixed by
+  a build patch (`engine/patches/framework-tv-title.mjs`) that returns the
+  show's name and first air date; the build fails loudly if the anchor moves.
+- **D116 — VixSrc was returning 403 on every playlist, and is now an adapter.**
+  The vendored `vixsrc.js` scraped the first `url:` in the embed page (the
+  `?cf=1` mirror) and rebuilt it with `h=1`, which the endpoint rejects; the
+  token it used was the Cloudflare beacon's. It now reads
+  `window.masterPlaylist` and sends `token`/`expires`/`asn` with the embed page
+  as Referer. With that fixed it resolves a film or an episode in ~0.5 s and
+  returns an HLS master with every rendition and its audio/subtitle renditions,
+  so it was added to `engine/resolvers/index.cjs`.
+
+### Release build
+
+- `versionName` is **1.0.0**.
+- Release signing: a generated RSA-2048 key at `android/swift-release.jks`,
+  described by `android/keystore.properties`. Both are gitignored; `assembleRelease`
+  falls back to an unsigned APK if the properties file is absent.
+- Artifact (as built in the ranking pass, see the section below):
+  `Releases/Swift-1.0.0.apk` — **172 872 516 bytes**, signed, v1.0.0,
+  `minSdk 26`, `targetSdk 36`, containing `arm64-v8a` and `x86_64`.
+
+### Verified this round
+
+| Check | Result |
+|---|---|
+| `cargo ndk -t x86_64 build --release` | Finished in 2 m 20 s, only the two pre-existing dead-code warnings |
+| `./gradlew :app:assembleRelease -PrustAbis=arm64-v8a,x86_64` | BUILD SUCCESSFUL in 2 m 47 s (Rust and engine bundle reused from the debug pass) |
+| `apksigner verify --print-certs` | Signed, `CN=Swift, OU=Mobile, O=Swift, C=US` |
+| `aapt2 dump badging` | `cc.swift`, versionCode 1, versionName 1.0.0 |
+| APK ABIs | `arm64-v8a` and `x86_64`, each with `libnode.so`, `libc++_shared.so`, `libswift.so`, `libswift_engine_host.so` |
+| Emulator launch (release-built Rust, debug packaging) | Engine ready in 1.2 s, Home and Discover painted, no panic and no `rustls-platform-verifier` abort |
+| Search `the flash` | 15 results on page 1 including *The Flash* (TV, 7.7) and *The Flash* (film, 6.6) |
+| Search `snow bride 2013` | One result: *Snow Bride* (film, 6.3) |
+| Search `dance moms a new era` | One result; detail page prefetched `tv:258866:1:1` with 1 source in 15 ms |
+| Dance Moms S1E1 playback | 720p HLS H.264/AAC, `renderedFirstFrame` at 1.67 s, `startup … frame=1782ms`, audio advancing |
+| Rings of Power S1E1 playback | 720p HLS, `renderedFirstFrame` at 1.69 s, `frame=2155ms`, audio tracks `it/AAC,en/AAC` with **English selected**, no decoder error and no player close |
+| Shetland S1E1 (Continue Watching) | Resumed, H.264/AAC, `frame=5311ms` |
+| Engine TV routes | `tv/1399/seasons/1/episodes/1` 2 sources (VixSrc 720p HLS); `tv/258866/…` and `tv/1396/…` 1 each; `movies/550` 2 (VixSrc 720p HLS + StreamFlix) |
+| APK SHA-256 | `12e6e843db4aec087c4df20fbf24fff08b94ff7cfb6197d33341178eda4f7ce1` |
+
+### Not verified / limitations
+
+- The silent-audio fallback (D113) was **not** exercised: after the VixSrc fix
+  every title tested carries AAC, so no source reached the decoder-init failure
+  path. The code compiles and the branch is guarded by the reported mime, but no
+  E-AC-3-only session was run.
+- The in-player failure page (D114) was likewise not reached, for the same
+  reason: no tested title ran out of sources.
+- Playback was verified on the x86_64 emulator (software GL) only; the arm64
+  build was compiled and signed but not played on a physical device.
+- The TV provider landscape is third-party and volatile. VixSrc is the only
+  backend that returned a real episode file for all three problem shows today;
+  CastleTV still serves storyboards for TV, VidLink's CDN did not answer from
+  this network, and 4KHDHub's TV files are Google downloads that ignore Range
+  and are therefore rejected. A show VixSrc does not carry can still resolve to
+  "not available right now".
+- The 172 MB figure is a universal APK (both ABIs). An `arm64-v8a`-only split is
+  roughly half the size; shipping that as the store artifact is a Play/App Bundle
+  concern, not a code change.
+- The release APK was verified structurally (signature, version, ABIs, bundle
+  contents) but not installed and launched: it is signed with the release key,
+  and replacing the debug install would have wiped the emulator's app data and
+  Continue Watching state. The debug build of the same sources was launched and
+  exercised for every fix above.
+- Frame rate, memory and start time were measured on the software-GL emulator,
+  not on a physical arm64 device.
+
+## Ranking pass — quality, popularity and trending; search Enter; deep bug hunt
+
+The recommendation rows were ordered by a formula that barely moved for rating: a
+title 0.6 stars better could lose to a title with more attention. This pass makes
+a better-rated title win, adds a real trending signal, and fixes the search field's
+Enter behaviour. Then it audited the rest of the app; the defects it found are
+D120–D123.
+
+### Decisions
+
+- **D117 — rating leads the ranker, and there is a trending feed.** The Balanced
+  preset is now **quality 0.52 / attention 0.40 / freshness 0.08** (was 0.50 /
+  0.34 / 0.16); Popular now is **0.45 / 0.50 / 0.05**. The attention term is a log
+  of popularity plus a vote-count credibility factor, so a 9.1 from 12 votes no
+  longer outscores an 8.4 from 30 000. A new feed, TMDb `trending/{movie|tv}/week`,
+  joins the US/GB popular and US/GB top-rated pools on Home and on Discover's
+  unfiltered first page, carrying `TRENDING_BONUS = 0.03` (about half a rating
+  point) and merged by `recommend::rank_feeds(Vec<(Vec<Title>, f32)>, …)`. The
+  first market keeps `HOME_MARKET_BONUS = 0.02`. Trending is page 1 only: asking
+  for it again for page 5 would duplicate what page 1 already showed.
+- **D118 — Enter in the search field is handled in Rust, and the keyboard is
+  actually hidden.** D98 assumed `TextInput.clear-focus()` closes the IME; on
+  Android it does not, and the IME's commit also appended a space to the query.
+  The field now reports `accepted` through a new `discover-submitted` callback;
+  Rust strips control characters, `trim()`s, writes the cleaned text back into the
+  field, calls `keyboard::hide()` and reloads immediately. `keyboard::hide()` is
+  the first Rust→Activity call: `MainActivity.hideKeyboard()` posts to the decor
+  view and calls `InputMethodManager.hideSoftInputFromWindow`. The debounce is
+  skipped on purpose — Enter is an explicit request, not a keystroke.
+- **D119 — the search field never paints a selection.** `selection-background-color`
+  and `selection-foreground-color` are transparent on the Discover `TextInput`, so
+  the IME re-selecting the word it is composing no longer reads as the field
+  highlighting the characters being deleted. The caret is unaffected.
+- **D120 — a season that is no longer on screen cannot replace the one that is.**
+  `detail::load_season` checked the title epoch but not the season: tapping Season
+  2 and then Season 3 quickly let whichever request finished last win, so the chip
+  said 3 while the rows (and `STATE.episodes`, which Watch reads) were Season 2's.
+  Both the episode rows and the per-episode stills now check that the requested
+  season is still selected before writing.
+- **D121 — `selected: -1` is not a preferred audio pick.** `apply_audio` mapped
+  the bridge's "nothing selected" (`-1`) to track 0 with `.max(0)`, so a file whose
+  only decodable track was not track 0 could be judged "already preferred" and the
+  wanted track was never forced. The check now treats `-1` as no selection.
+- **D122 — Continue Watching patched posters by id alone.** TMDb ids are unique
+  per kind, and the row mixes films and shows: a film and a show sharing an id had
+  one card's artwork painted onto the other. The patch now carries the kind, like
+  Home's and Discover's already did.
+- **D123 — the playback ticker stops when the app is backgrounded.** Pausing left
+  the 250 ms ticker running, so a backgrounded app kept waking four times a second
+  (and re-running the surface layout) until it was killed. `onActivityStop` stops
+  it; `onIsPlayingChanged` restarts it when playback resumes.
+- Removed `recommend::rank_markets` (dead once Home and Discover moved to
+  `rank_feeds`); its two tests now build feeds directly.
+
+### Verified this pass
+
+| Check | Result |
+|---|---|
+| `cargo ndk -t x86_64 clippy --lib --tests` | exit 0; warnings only (pre-existing style/dead-code items) |
+| Unit tests on `emulator-5554` (`--test-threads=1`) | **42 passed, 0 failed** — includes `a_trending_title_wins_a_near_tie`, `the_market_order_decides_who_gets_the_edge`, `a_single_market_pool_still_fills_a_page` |
+| `./gradlew :app:assembleDebug -PrustAbis=x86_64` | BUILD SUCCESSFUL, installed on `emulator-5554` |
+| Enter in the search field (emulator) | Typed `the` + Enter: keyboard down, query stays `the` (no trailing space), results reload |
+| Discover, unfiltered page 1 | `Slow Horses` 8.1, `The Mentalist` 8.4, `Community`, `Spider-Man: Brand New Day` — the trending/top-rated mix replaced the old popularity-only order |
+| Home hero | `Iron Man` |
+| `./gradlew :app:assembleRelease -PrustAbis=arm64-v8a,x86_64` | BUILD SUCCESSFUL in 2 m 8 s (the run after the last Rust edit, so `cargoNdkBuild` really re-ran) |
+| `apksigner verify --print-certs` | signed, `CN=Swift, OU=Mobile, O=Swift, C=US` |
+| `aapt2 dump badging` | `cc.swift`, versionName `1.0.0`, `minSdk 26`, `targetSdk 36` |
+| Artifact | `Releases/Swift-1.0.0.apk` — **172 872 516 bytes**, SHA-256 `c5a1db4514e7d706e0353e445c27512fc52508ad2a77c99e22fcb7a4bde94787` |
+
+### Not verified / limitations
+
+- The release APK is signed but was not installed over the emulator's debug build
+  (that would wipe its app data), and no physical arm64 device was available; the
+  same sources were exercised as a debug build.
+- The silent-audio fallback (D113) and the in-player failure page (D114) are still
+  unexercised: every title tested resolves AAC audio, so neither branch is reached.
+- Keyboard hiding was verified through the emulator's IME; a hardware Enter key on
+  a physical keyboard sends the same `accepted` event, but that path was not run.
+- "0 bugs" is not something a finite review can establish. This pass read every
+  source file, fixed the defects listed above, and left the clippy warnings that
+  are style-only. The third-party provider landscape remains the largest source of
+  runtime failure, and it is outside this repository's control.
+
+## Pass — 2026-11-24: episode numbers, portrait app, launcher icon
+
+- **D124 — an episode row reads "Name (number)".** TMDb episode names repeat
+  across a show ("Pilot", "Chapter One") and say nothing about where the row sits
+  in the season. `detail::episode_title(number, name)` appends the episode number
+  in brackets; a nameless episode falls back to "Episode N". Only the row label
+  changes: `STATE.episodes` and the player still carry the bare name, so
+  continuation/resume logic is untouched.
+- **D125 — the app is portrait-only; the player is still forced landscape.**
+  `AndroidManifest.xml` now declares `android:screenOrientation="portrait"` on the
+  activity. Every path that used to "hand orientation back to the system" now
+  asks for `SCREEN_ORIENTATION_PORTRAIT` explicitly — `setPlayerLandscape(false)`,
+  releasing the player's rotate lock in `setOrientationLocked`, and
+  `releaseInternal` — because `SCREEN_ORIENTATION_UNSPECIFIED` would re-enable
+  sensor rotation. Entering the player still requests `SENSOR_LANDSCAPE`, which
+  overrides the manifest for that activity only; `configChanges` means the
+  activity (and the engine) survives the rotation.
+- **D126 — the launcher icon is the supplied artwork.** Manifest points at
+  `@mipmap/ic_launcher` instead of `@android:drawable/sym_def_app_icon`. Legacy
+  icons (mdpi…xxxhdpi, 48–192 px) keep the artwork's transparent rounded corners;
+  `mipmap-anydpi-v26/ic_launcher.xml` is an adaptive icon whose background layer
+  is the artwork at 108 dp, full bleed, with its transparent corners filled from a
+  blurred copy of the art so no launcher mask exposes empty pixels. The foreground
+  layer is transparent (there is no separate glyph).
+
+### Why the release APK is 168 MB
+
+Measured from `Releases/Swift-1.0.0.apk` (173 240 772 bytes, 181 922 647 bytes of
+entries):
+
+| Entry | Bytes | Share |
+|---|---|---|
+| `lib/x86_64/libnode.so` | 67 253 520 | 37 % |
+| `lib/arm64-v8a/libnode.so` | 65 139 832 | 36 % |
+| `lib/x86_64/libswift.so` | 17 057 768 | 9 % |
+| `lib/arm64-v8a/libswift.so` | 15 854 256 | 9 % |
+| `classes.dex` (Media3, Kotlin) | 7 338 672 | 4 % |
+| `assets/engine/bundle.js` | 5 357 043 | 3 % |
+| `libc++_shared.so` (both ABIs) | 2 611 672 | 1 % |
+
+The Rust + Slint application itself is ~16 MB per ABI (~19 % of the APK). The
+other ~77 % is the embedded Node.js runtime the CinePro engine runs on
+(`engine/nodejs-mobile`): a full V8 + Node build, ~86 MB per ABI unstripped, of
+which ~65–67 MB survives packaging. Nothing is compressed: with
+`useLegacyPackaging = false` AGP page-aligns and **stores** `.so` files
+uncompressed, so the APK is essentially the sum of its libraries (181.9 MB of
+entries vs a 173.2 MB file). A Rust/Slint-only app of this feature set would be
+roughly 16 MB per ABI; the engine is what makes it 168 MB.
+
+Ways to shrink it (not done in this pass): per-ABI APK splits or an AAB halve the
+duplicated native payload (~100 MB for one ABI); dropping x86_64 from release
+removes the emulator copy; and packaging with `useLegacyPackaging = true` would
+deflate the libraries — one measured data point: the unstripped x86_64
+`libnode.so` deflates from 85.9 MB to 26.0 MB.
+
+### Verified this pass (2026-11-24)
+
+| Check | Result |
+|---|---|
+| `./gradlew :app:assembleRelease -PrustAbis=arm64-v8a,x86_64` | BUILD SUCCESSFUL; `cargo-ndk` rebuilt `libswift` after the D124 edit. A second run after the test-only module produced the byte-identical APK (same SHA-256) |
+| Unit tests on `emulator-5554` (`--test-threads=1`) | **43 passed, 0 failed**, including the new `episode_rows_show_the_number_after_the_name` |
+| `aapt2 dump xmltree --file AndroidManifest.xml` | `screenOrientation=1` (portrait), `icon`/`roundIcon` = `@mipmap/ic_launcher` |
+| `aapt2 dump badging` | `cc.swift`, versionName `1.0.0`, minSdk 26, targetSdk 36, application icon `res/BW.xml` (the adaptive icon) |
+| `aapt2 dump resources` | `mipmap/ic_launcher` = 5 density PNGs + the anydpi adaptive XML; `mipmap/ic_launcher_background` = 5 density PNGs, all packaged |
+| Icon pixels | legacy and adaptive PNGs rendered from the supplied 500×500 artwork; both inspected after generation |
+| `apksigner verify --print-certs` | signed, `CN=Swift, OU=Mobile, O=Swift, C=US` |
+| Artifact | `Releases/Swift-1.0.0.apk` — **173 240 772 bytes**, SHA-256 `054d0c617118bcac4dd47086dee391045091a553a71cbbb2c8cb1d1683b90dcb` |
+
+### Not verified / limitations (this pass)
+
+- Rotation was **not observed live**: this AVD's display refused to turn at all —
+  both `adb emu rotate` and `cmd window user-rotation lock 1` left the launcher
+  itself at `ROTATION_0`, so there was no control to compare against. What is
+  verified is the packaged manifest value (portrait) and the three Kotlin paths
+  that now request portrait explicitly; the player's landscape transition was not
+  re-run on a device.
+- The new episode labels are covered by a unit test on the formatted string; the
+  row was not read on a device.
+- The launcher icon was not viewed in a launcher. Its resources are confirmed in
+  the APK and the generated PNGs were inspected directly.
+- The release APK was not installed over the emulator's debug build (that would
+  wipe its app data), and no physical arm64 device was available.
+
+---
+
+## Pass — 2026-11-25
+
+### Decisions
+
+- **D127 — closing from Recents ends the engine.** `EngineService.onTaskRemoved`
+  deletes `files/engine/running.txt`, stops itself and kills the `:engine`
+  process. Node cannot be stopped once started (see the class comment), so ending
+  the process is the only way the service stops existing; the deleted config also
+  means the next launch starts a fresh session instead of reusing a dead token.
+  Nothing changes for the normal background case: a Home press keeps the engine
+  warm, only removing the task ends it.
+- **D128 — Next keeps working and stops the old episode.** Two separate faults:
+  1. `detail::watch` built the player target with a single `next` hop, so the
+     first hand-off consumed it and every later episode had `has_next == false`
+     and no Next button. `episode_target()` now chains the whole rest of the
+     season.
+  2. `open_target` started the resolve without touching the current player, so
+     the previous episode kept playing under the spinner. It now calls
+     `bridge::pause()` as it opens (the next `prepare` releases it), and
+     `play_next` persists the finished episode's position first.
+- **D129 — one source list per title, every time.** The engine answered as soon
+  as the external source set stopped growing (`SOURCE_SETTLE_MS`), with the full
+  scrape only warming the cache for the *next* open. That is why the first Watch
+  of a title could list 480p/720p with two audio tracks while a second open
+  listed 1080p and many more: the 1080p files (and the tracks inside them) came
+  from backends still running at answer time. `scrapeAggregate` now awaits
+  `external.pending`, so the response is the complete merge (each adapter keeps
+  its own 18 s timeout); the result is cached once, so later opens are instant
+  and identical. CinePro's 1.5 s grace and background cache warm are unchanged.
+- **D130 — the banner is a Flickable, not a swipe gesture.** The old
+  `SwipeGestureHandler` only moved after a fast 36 px swipe was recognised and
+  then animated two offsets with different durations, which is what made the
+  carousel feel stuck and choppy. `ui/components/hero_pager.slint` is a real
+  horizontal `Flickable` (finger tracking and momentum for free), a 140 ms
+  one-shot settle timer pages to the nearest slide, and the snap itself is a
+  16 ms exponential approach on `content-x` (Slint 1.18.1 has no `scroll-to`).
+  Outside index changes (the rotation timer) use the same snap, and a new touch
+  cancels a snap in progress.
+- **D131 — shelves place their cards absolutely.** The horizontal strip no longer
+  puts a 14-card `HorizontalLayout` inside the `Flickable`; `x` is a constant per
+  card, so nothing is re-laid-out while the strip is dragged. `mouse-drag-pan` is
+  off on touch-only shelves. Behaviour and sizes are unchanged.
+- **D132 — the playhead follows the finger, one seek on release.** The bar used
+  to send a seek on every pointer move, each one restarting a media seek and
+  fighting the 4 Hz progress ticks. `PlayerPage` now keeps a local
+  `scrub-position` shown while `scrubbing`, with no width/x animation during the
+  drag, and calls `seek()` once when the finger lifts. TouchArea has no
+  press/release callbacks in 1.18.1, so `changed pressed` drives the drag.
+- **D133 — the homepage backdrop dissolves between slides.** The new artwork is
+  an always-opaque base layer and the outgoing one sits above it, brought back at
+  opacity 1 with a 0 ms duration and then faded to 0 over 700 ms. The old code
+  animated its reset from 1 to 0 as well (same `animate opacity`), which is the
+  frame-long flash of the previous palette. The scrim gradient is unchanged.
+
+### Verified this pass
+
+| Check | Result |
+|---|---|
+| `./gradlew :app:assembleDebug -PrustAbis=x86_64` | BUILD SUCCESSFUL (Slint UI + Rust + engine bundle) |
+| `./gradlew :app:assembleRelease -PrustAbis=arm64-v8a,x86_64` | BUILD SUCCESSFUL |
+| Engine bundle | `assets/engine/bundle.sha256` = `b8da2f56ad46cf6238db295738dd97c4044f33087b6fec361a30823c92f4abfb`; the built bundle contains the new complete-scrape wait |
+| App launch on `emulator-5554` | no FATAL / no Slint warnings; `engine ready … with 14 providers` |
+| Banner swipe (`input swipe` across the hero) | slide changed through the settle timer (a `prefetched tv:1420:1:1` line follows the index change) |
+| Recents dismissal | log line `SwiftEngine: task removed; ending the engine process`, then `Killing … cc.swift:engine … remove task`; `ps` shows no `cc.swift` processes afterwards |
+| `apksigner verify --print-certs` | signed, `CN=Swift, OU=Mobile, O=Swift, C=US` |
+| Artifact | `Releases/Swift-1.0.0.apk` — 173 240 728 bytes, SHA-256 `4b637eaa348caf4d2bf5372d9c49daa5cf513d718de526714244bdceea904195` |
+
+### Not verified / limitations (this pass)
+
+- Smoothness itself was not measured: no frame timing, and the emulator's swipe
+  injection cannot show how a drag feels. The banner and shelf changes are
+  structural (native Flickable, absolute card positions); the playhead drag and
+  the 700 ms backdrop dissolve were compiled but not exercised by hand.
+- The Next button was not tapped on a device, and the 1080p/audio consistency was
+  not re-tested against The Odyssey — verifying it needs a live scrape of that
+  title; what is proven is that the engine no longer answers before the external
+  backends finish.
+- The release APK was not installed (that would wipe the emulator's debug data);
+  no physical arm64 device was available.
+
+---
+
+## Pass — 2026-11-25 (device checks, compressed release)
+
+### Decisions
+
+- **D134 — the release APK is compressed.** `packaging.jniLibs.useLegacyPackaging`
+  is now `true`, so the native libraries are deflated inside the APK and
+  extracted once at install (`extractNativeLibs=true` in the manifest). Size:
+  **173 240 728 → 67 231 952 bytes (−61 %)**, with every other byte unchanged
+  (`classes.dex` 7 338 952 → 2 838 639, `libnode.so` arm64 65 139 832 → 22 192 635,
+  `libswift.so` arm64 15 859 280 → 7 850 605). Cost: a slower first install and
+  the extracted copies on disk, because the libraries live in the APK twice now
+  (compressed inside, extracted outside). Loading is unchanged — verified by
+  installing the legacy-packaged debug build over the previous one and watching
+  the engine reach `engine ready … with 14 providers`.
+- **D135 — the hero snap had the wrong sign and could page twice.** The first
+  device drag showed the strip returning to the slide it came from: `content-x`
+  is negative while scrolled in, but the snap target was `index * step`. Then a
+  second problem appeared: Flickable reports the snap's *own* `content-x` writes
+  as a flick, so the settle timer re-read the half-glided offset and could page
+  one slide too far (two `hero slide` log lines 200 ms apart from one drag).
+  The target is now `-index * step`, and a `snap-writing` flag (set only around
+  the snap's own write) separates our glide from a finger. A drag that starts
+  while a glide is still running now takes the strip back instead of being
+  swallowed by a blanket `snapping` guard.
+- **D136 — `hero slide N` is logged on every banner change.** The carousel moves
+  on its own every seven seconds and by touch, so the log line with its
+  timestamp is what attributes a slide change to a drag in a device test.
+- **D137 — the banner is a swipe per slide, nothing follows the finger.** All of
+  the paging machinery from D130/D135 (a Flickable content position, a settle
+  timer, a snap glide and their hand-offs) is gone: together they produced a
+  shiver and could land two banners away. `HeroPager` now keeps only an `index`;
+  the strip's offset is `-index * step`, animated once by `animate shift`
+  (320 ms, ease-in-out, 0 ms when animations are off in Settings). A swipe is
+  simply `index + 1` or `index - 1`, so the same fixed animation plays every
+  time, and swiping past an end wraps to the other side (the sweep the old glide
+  did on wrap).
+  * The swipe is measured by the card's own `TouchArea` (12 px of travel), so a
+    tap on the artwork still opens the detail page and the Watch Now pill keeps
+    its own tap. A swipe is never also a tap: `clicked` only fires under 16 px
+    of travel. Slint's `SwipeGestureHandler` was tried first and swallowed
+    quick taps on both, which is why it is not used.
+  * The auto-advance is counted by a 1 s ticker with a `quiet` counter, because
+    a `Timer` cannot be restarted reliably from inside its own callback. A swipe
+    sets `quiet` to seven, so a banner never rotates away right after the user
+    chose one.
+- **D139 — a title's source list is only answered once both halves are in.**
+  `scrapeAggregate` still sent the answer after a 1.5 s `PARTIAL_GRACE_MS` for
+  CinePro, composing without its providers when they were slower — which is why
+  the same title could come back with a different ladder of qualities from one
+  open to the next. It now awaits `cineproTask` as well; both halves are bounded
+  on their own (`PROVIDER_TIMEOUT_MS` per provider, `CINEPRO_TIMEOUT_MS` for the
+  fan-out, `EXTERNAL_BUDGET_MS` plus the 2.5 s settle for the external adapters),
+  the client's own request timeout is 35 s, and the one complete list is what
+  gets cached. The `complete`/`pending` hand-off from the external half stays: it
+  returns early only to seed the same wait, and `main.js` still awaits it.
+- **D140 — one gesture moves the shelf or the page, never both.** Slint's nested
+  Flickables each own an axis, so a diagonal swipe panned the poster strip *and*
+  scrolled the page. A `RowView` now reports its own panning (`changed
+  content-x`, handed back after a quiet 140 ms round counted, not a restarted
+  timer) and Home turns its vertical Flickable off while that is set. A vertical
+  scroll still reaches the page first, because the page's Flickable takes a
+  vertical drag before the shelf sees it.
+- The playhead drag needed no further change: on the device it followed the
+  finger and produced exactly one `seek to … (61 %)` at release.
+
+### Measured latency of the complete-scrape wait (D129)
+
+Same emulator, same titles, engine process restarted before each run; the value
+is the Rust prefetch's own report (`prefetched <key>: N sources in X ms`), i.e.
+time from request to the source list the player gets.
+
+| Title | Early answer (previous engine) | Complete scrape (now) |
+|---|---|---|
+| `tv:46923` S1E1 | 1 source, 9 300 ms | 1 source, 9 704 ms |
+| `movie:1726` (Iron Man) | **2 sources**, 9 760 ms | **8 sources**, 15 368 ms |
+| `movie:1300968` | 1 source, 5 414 ms | 1 source, 8 302 ms |
+| `tv:1420` S1E1 | 1 source, 5 090 ms | 1 source, 8 383 ms |
+
+So a cold scrape is **0.4–5.6 s slower** and the first answer is the complete
+one (Iron Man: eight sources instead of two). A normal Watch tap does not pay
+this: opening a detail page already prefetches, and the measured tap-to-ranked
+path on the device was 0.33 s (cache hit). The detail/hero prefetch starts the
+scrape while the user is still reading.
+
+### Verified this pass
+
+| Check | Result |
+|---|---|
+| Banner swipe (left, then right) | exactly one `hero slide` line per swipe, one banner, in the swipe's direction (D137 build) |
+| Banner mid-animation frame | strip between two banners, dot pager mid-move: the fixed 320 ms slide |
+| Banner at rest | banner flush at the left padding, matching dot active |
+| Banner tap | artwork still opens the detail page, no `hero slide` line |
+| Banner, swipe then wait | next rotation is ≥ 7 s away: a swipe pushes the auto-advance out |
+| Runtime | no panic or Slint warning in logcat through the swipes |
+| Shelf swipe (300 px) | strip panned 1:1 and the page did not move ("Continue Watching" still at the same y) |
+| Page scroll over a shelf | page scrolled, the strip stayed on the same cards |
+| Diagonal swipe (300 px across, 90 px down) | only the page moved |
+| Page after a shelf pan | scrolls again on the next gesture (the hand-back works) |
+| Cold movie scrape | `prefetched movie:969681: 8 sources in 12 954 ms` (both halves merged) |
+| Playhead drag (2 s, 600→1600 px) | thumb follows the finger, video keeps playing; exactly one `seek to 2085425 ms (61%)` at release, label jumps 20:57 → 34:47 |
+| Compressed build installed | `adb install -r` over the previous install, engine `ready with 14 providers`, no `UnsatisfiedLinkError` |
+| Manifest | `extractNativeLibs=true`, `screenOrientation=1` (portrait) |
+| Release APK | 67 230 012 bytes (was 173 240 728), rebuilt with D137/D139/D140: `Releases/Swift-1.0.0.apk`, signed `CN=Swift, OU=Mobile, O=Swift, C=US` (cert SHA-256 `847edff9…`), SHA-256 `7fc591a738f828dfaff9304349e1cc31ee394296125f7c461dbdf9d07bba8f87`, `arm64-v8a` + `x86_64` |
+
+### Not verified / limitations (this pass)
+
+- Smoothness was judged from still frames during the drags, not from frame
+  timings; the emulator cannot show how the motion feels on a phone.
+- The slide was checked from still frames (one mid-animation, one at rest), not
+  from frame timings, and the emulator cannot show how the 320 ms motion feels
+  on a phone.
+- The release APK itself was not installed (its signing key differs from the
+  debug build, so that needs an uninstall and loses the emulator's app data);
+  the compressed-native-library path was proven with the debug APK, which uses
+  the same packaging flags.
+- The A/B latency table is one run per title on one network; the tail is set by
+  whichever adapter is slowest, so absolute numbers move between runs.
+
+- **D141 — the player's top bar follows the window when the activity rotates.**
+  The top bar was never padded wrongly: `Theme.safe-top` was. The activity
+  survives the player's forced rotation (`configChanges`), and the window does
+  not hand its insets to the view again afterwards, so the tokens kept the
+  portrait values (48.8 dp) while landscape needs 24 dp. Measured on the
+  emulator: the back button's top edge sat at real y 128 px (48.8 dp) instead of
+  63 px (24 dp), i.e. about 25 dp too low, with the status bar hidden by
+  immersive mode so the space above it was empty. `MainActivity` now overrides
+  `onConfigurationChanged`, and 200 ms later (once the new geometry is applied)
+  publishes `decorView.rootWindowInsets` and calls `PlayerBridge.relayout()`.
+  It publishes the view's own insets, not `currentWindowMetrics`: those describe
+  the display, and in landscape this window already sits clear of the cutout, so
+  its left inset would be applied a second time (that run put the controls at
+  screen x 298 px instead of 170). The listener attached in `onCreate` is not
+  called again by the rotation, and `requestApplyInsets()` did not reach it
+  either, which is why the read is explicit. `top-bar` is also a flat 40 px
+  (`compact ? 44 : 60` before), exactly the round button's box, so the title and
+  the button share one centre line instead of the title sitting two pixels off.
+- **D142 — the skip glyphs' arrowheads point along the ring, outwards.** The old
+  paths put a chevron at the arc's start opening into the ring and a radial stub
+  at the far end (`M4 12 L6 12`), so the small arrow read as bent inwards. Each
+  glyph is now one arc plus one chevron whose tip sits on the arc's end and
+  whose legs open away from the circle: back
+  `M12 4.6 A7.6 7.6 0 1 1 4.4 12.2 M14.9 2.2 L11.9 4.7 L14.9 7.2` (gap top
+  left, head pointing anticlockwise) and forward
+  `M12 4.6 A7.6 7.6 0 1 0 19.6 12.2 M9.1 2.2 L12.1 4.7 L9.1 7.2` (the mirror).
+  The two are exact mirror images, so they cannot drift apart in a later edit.
+- **D143 — the mature-content row gets the room its second line needs.** The
+  settings card is two rows of a fixed 62 px, and the first row carries a title
+  plus a description that wraps to two lines: about 61 px of text in a 62 px
+  row, so it overflowed its own row and crowded the row below (title ink 30 px
+  below the card's top, the next title only 45 px below its own row's top).
+  That row is 76 px and the card 138 px — still exactly the two rows, so no dead
+  strip appears at the bottom — and both titles now sit the same distance below
+  their row's top.
+
+### Verified this pass (cosmetic pass)
+
+| Check | Result |
+|---|---|
+| Player, landscape, after rotation | back button top edge at real y 63 px (24 dp), left edge 170 px; title `Iron Man` on the button's centre line |
+| Player top bar height | button box 105 real px = 40 dp, `top-bar` = `self.box` |
+| Skip back glyph | ring with its gap at the top left, chevron tip on the arc's end pointing anticlockwise, no radial stub |
+| Skip forward glyph | the mirror: gap top right, tip pointing clockwise |
+| Settings, mature-content row | card 360 real px (138 px), row 1 199 px (76), row 2 163 px (62); both titles the same distance below their row's top, nothing crowding the row below |
+| Inset tokens after rotation | `safe-area insets: top=24 bottom=24 left=0 right=0` (landscape) instead of the portrait `top=48.76 …` |
+| Runtime | no panic, no Slint warning, no `AndroidRuntime` exception through the rotations and playback |
+| Release APK | 67 230 068 bytes, `Releases/Swift-1.0.0.apk`, SHA-256 `67fecae1ec01759b16ca608d317c5e8fa1ab923f06d5fe39b6047a1a6cdb596b`, `arm64-v8a` + `x86_64` |
+
+### Not verified / limitations (this pass)
+
+- Only the emulator was used (1080x2400, density 2.625, cutout left in
+  landscape). On a phone the cutout sits under a different pixel width and the
+  window manager may or may not offset the window; the insets are now read from
+  the window itself, which is correct in both cases, but that second case was not
+  seen on a device.
+- The 200 ms delay before the re-read is a settle margin, not a measured
+  requirement: the insets were correct at that point on every run, and nothing
+  tests a shorter one.
+- The portrait player (orientation pinned in Settings) was not re-checked; only
+  `top-bar` changed there, from 60 px to 40 px.
+- The release APK was not installed (different signing key from the debug
+  build), so the shipped artefact's own behaviour is the debug build's, which
+  uses the same sources and packaging flags.

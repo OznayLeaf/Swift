@@ -1,0 +1,70 @@
+import { Theme } from "../theme.slint";
+import { HeroData } from "../data.slint";
+import { HeroCard } from "hero_card.slint";
+
+// The featured banner strip.
+//
+// A swipe left or right plays one fixed slide animation to the next or the
+// previous banner. Nothing follows the finger and nothing glides on its own:
+// the strip is positioned by `shift`, which is bound to the slide number and
+// animated, so a swipe is simply `index + 1` and the same animation runs every
+// time. The swipe itself is measured by the card's own TouchArea (see
+// `hero_card.slint`), which is why tapping the artwork and Watch Now still work.
+export component HeroPager inherits Rectangle {
+    in property <[HeroData]> items;
+    // Slide currently on screen. Also written by the rotation timer below.
+    in-out property <int> index: 0;
+    callback watch;
+    callback open;
+
+    height: 384px;
+    background: transparent;
+    clip: true;
+
+    property <length> slide: root.width - Theme.safe-left - Theme.safe-right - Theme.space-4 * 2;
+    property <length> step: self.slide + Theme.space-3;
+    // The strip's offset: slide `index` sits at the left padding.
+    property <length> shift: -root.index * root.step;
+    animate shift {
+        duration: Theme.animations ? 320ms : 0ms;
+        easing: ease-in-out;
+    }
+
+    function step-by(delta: int) {
+        // A swipe also pushes the auto-advance seven seconds out, so a banner
+        // never rotates away a moment after the user just chose one.
+        root.quiet = 7;
+        if (root.items.length > 0) {
+            root.index = Math.mod(root.index + delta + root.items.length, root.items.length);
+        }
+    }
+
+    for item[i] in root.items : HeroCard {
+        x: Theme.safe-left + Theme.space-4 + i * root.step + root.shift;
+        width: root.slide;
+        data: item;
+        index: i;
+        count: root.items.length;
+        watch => { root.watch(); }
+        open => { root.open(); }
+        swiped(direction) => { root.step-by(direction); }
+    }
+
+    // The banner rotates on its own while the page is open, every seven seconds
+    // of quiet. Counted on a one-second tick because a Timer cannot be restarted
+    // reliably from inside its own callback, which is what a single 7 s timer
+    // would need to do after a swipe.
+    property <int> quiet: 7;
+
+    Timer {
+        interval: 1s;
+        running: root.items.length > 1;
+        triggered => {
+            if (root.quiet > 0) {
+                root.quiet -= 1;
+            } else {
+                root.step-by(1);
+            }
+        }
+    }
+}

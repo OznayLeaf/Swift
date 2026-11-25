@@ -4,10 +4,13 @@
 //! copy when it is still fresh (so a cold start paints instantly) and from the
 //! network otherwise.
 
+use std::collections::HashMap;
 use std::path::PathBuf;
-use std::time::Duration;
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
 
 use serde::Deserialize;
+use tokio::sync::Semaphore;
 
 use super::cache::{DiskCache, DETAIL_TTL, EXTERNAL_TTL, LIST_TTL};
 use crate::models::{MediaKind, Title};
@@ -193,10 +196,21 @@ fn parse_paged(body: &str, kind: MediaKind) -> Result<(Vec<Title>, u32), Error> 
     Ok((titles, raw.total_pages))
 }
 
+/// Bodies kept in memory per session. A list body is a few dozen kilobytes, so
+/// a browsing session fits comfortably; the cap only guards a long one.
+const MEMORY_BODIES: usize = 96;
+
 pub struct Client {
     http: reqwest::Client,
     token: String,
     cache: DiskCache,
+    /// Bodies already read this session, with when they were fetched. Home's
+    /// shelves and Discover's default grid ask TMDb for the same lists, so the
+    /// second page to ask is answered from RAM instead of a file read (D13).
+    memory: Mutex<HashMap<String, (Instant, String)>>,
+    /// One gate per cache key while that body is being fetched, so callers that
+    /// race for the same list share one round trip instead of one each.
+    inflight: Mutex<HashMap<String, Arc<Semaphore>>>,
 }
 
 impl Client {
@@ -205,13 +219,76 @@ impl Client {
             .connect_timeout(Duration::from_secs(5))
             .timeout(Duration::from_secs(20))
             .user_agent("Swift/0.1 (Android; personal use)")
+            // Reuse connections across the many small TMDb and image-CDN
+            // requests a page makes: fewer handshakes, faster cold loads.
+            .pool_max_idle_per_host(32)
+            .pool_idle_timeout(Duration::from_secs(90))
+            .tcp_keepalive(Duration::from_secs(60))
             .use_preconfigured_tls(tls_config()?)
             .build()?;
         Ok(Self {
             http,
             token,
             cache: DiskCache::new(cache_dir),
+            memory: Mutex::new(HashMap::new()),
+            inflight: Mutex::new(HashMap::new()),
         })
+    }
+
+    /// A body this session already holds, memory first and then a fresh file
+    /// (which is then remembered, so the next ask costs nothing).
+    async fn cached(&self, key: &str, ttl: Duration) -> Option<String> {
+        {
+            let memory = self.memory.lock().unwrap_or_else(|poison| poison.into_inner());
+            if let Some((fetched_at, body)) = memory.get(key) {
+                if fetched_at.elapsed() <= ttl {
+                    return Some(body.clone());
+                }
+            }
+        }
+        let (body, age) = self.cache.read_fresh(key, ttl).await?;
+        self.remember(key, &body, age);
+        Some(body)
+    }
+
+    /// Keeps a body with the age it really has, counted from when it was
+    /// fetched rather than from when it was read. A body read back from disk
+    /// keeps its file's age, so a stale offline fallback can never pass for
+    /// fresh and block the next network attempt for a whole TTL.
+    fn remember(&self, key: &str, body: &str, age: Duration) {
+        // An age the monotonic clock cannot express is older than the process
+        // has been alive: there is nothing to gain from holding it in memory,
+        // and it must not be mistaken for a fresh body.
+        let Some(fetched_at) = Instant::now().checked_sub(age) else {
+            return;
+        };
+        let mut memory = self.memory.lock().unwrap_or_else(|poison| poison.into_inner());
+        if memory.len() >= MEMORY_BODIES && !memory.contains_key(key) {
+            // Rare: a very long browse. Dropping the map costs file reads, not
+            // requests, so it is cheaper than tracking recency here.
+            memory.clear();
+        }
+        memory.insert(key.to_string(), (fetched_at, body.to_string()));
+    }
+
+    fn gate(&self, key: &str) -> Arc<Semaphore> {
+        self.inflight
+            .lock()
+            .unwrap_or_else(|poison| poison.into_inner())
+            .entry(key.to_string())
+            .or_insert_with(|| Arc::new(Semaphore::new(1)))
+            .clone()
+    }
+
+    /// Drops a gate once nothing is queued on it: the map and this call each
+    /// hold one reference, anything above that is a waiter.
+    fn release_gate(&self, key: &str) {
+        let mut inflight = self.inflight.lock().unwrap_or_else(|poison| poison.into_inner());
+        if let Some(gate) = inflight.get(key) {
+            if Arc::strong_count(gate) <= 2 {
+                inflight.remove(key);
+            }
+        }
     }
 
     pub fn http(&self) -> &reqwest::Client {
@@ -250,20 +327,40 @@ impl Client {
         cache_key: &str,
         ttl: Duration,
     ) -> Result<String, Error> {
-        if let Some(body) = self.cache.read_fresh(cache_key, ttl) {
+        if let Some(body) = self.cached(cache_key, ttl).await {
             return Ok(body);
         }
-        let fresh = self.fetch_network(path, params, cache_key).await;
-        match fresh {
-            Ok(body) => Ok(body),
-            Err(error) => match self.cache.read_any(cache_key) {
-                Some(body) => {
-                    log::warn!("TMDb {path} unavailable ({error}); serving the cached copy");
+        // One fetch per list even when Home and Discover ask together: the
+        // waiters wake on this gate and read what the first one stored.
+        let gate = self.gate(cache_key);
+        let permit = match gate.acquire().await {
+            Ok(permit) => permit,
+            Err(_) => return Err(Error::Tls("in-flight gate closed".into())),
+        };
+        let body = match self.cached(cache_key, ttl).await {
+            Some(body) => Ok(body),
+            None => match self.fetch_network(path, params, cache_key).await {
+                Ok(body) => {
+                    self.remember(cache_key, &body, Duration::ZERO);
                     Ok(body)
                 }
-                None => Err(error),
+                // The last body we stored, however old, so a cold start without
+                // a connection still paints the catalog instead of an error (§12).
+                // It is remembered with the age of its file, not as new: the next
+                // ask must try TMDb again rather than be told this is fresh.
+                Err(error) => match self.cache.read_any(cache_key).await {
+                    Some((body, age)) => {
+                        log::warn!("TMDb {path} unavailable ({error}); serving the cached copy");
+                        self.remember(cache_key, &body, age);
+                        Ok(body)
+                    }
+                    None => Err(error),
+                },
             },
-        }
+        };
+        drop(permit);
+        self.release_gate(cache_key);
+        body
     }
 
     /// The actual round trips, with two retries on 429/5xx.
@@ -294,7 +391,7 @@ impl Client {
             match response {
                 Ok(response) if response.status().is_success() => {
                     let body = response.text().await?;
-                    self.cache.write(cache_key, &body);
+                    self.cache.write(cache_key, &body).await;
                     return Ok(body);
                 }
                 Ok(response) => {
@@ -682,5 +779,26 @@ mod tests {
         let mut second = request.clone();
         second.params.push(("page".to_string(), "2".to_string()));
         assert_ne!(request.cache_key(), second.cache_key());
+    }
+
+    #[test]
+    fn a_stale_body_is_not_remembered_as_fresh() {
+        let client = Client::new("token".to_string(), None).expect("client");
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .expect("runtime");
+        // A body served from disk after a failed request is kept with the age of
+        // its file. One older than the list TTL must still count as stale, or the
+        // next ask would be answered from memory and never reach TMDb again for a
+        // whole TTL.
+        client.remember("key", "{\"results\":[]}", LIST_TTL + Duration::from_secs(1));
+        assert!(runtime.block_on(client.cached("key", LIST_TTL)).is_none());
+        // A body fetched just now is served from memory.
+        client.remember("key", "{\"results\":[]}", Duration::ZERO);
+        assert_eq!(
+            runtime.block_on(client.cached("key", LIST_TTL)).as_deref(),
+            Some("{\"results\":[]}")
+        );
     }
 }

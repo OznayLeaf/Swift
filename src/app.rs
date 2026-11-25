@@ -22,7 +22,10 @@ pub fn ui() -> Option<slint::Weak<MainWindow>> {
 pub fn runtime() -> &'static Runtime {
     RUNTIME.get_or_init(|| {
         tokio::runtime::Builder::new_multi_thread()
-            .worker_threads(2)
+            // Four workers instead of two: catalog fetches, image downloads and
+            // the mature filter all share this pool, and two was the bottleneck
+            // on a cold start (a page of twenty titles blocked behind two tasks).
+            .worker_threads(4)
             .enable_all()
             .thread_name("swift-io")
             .build()

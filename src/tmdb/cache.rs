@@ -3,6 +3,10 @@
 //!
 //! Bodies are stored verbatim under a stable hash of the request, so a cold
 //! start offline can still paint the last known catalog.
+//!
+//! Reads and writes go through tokio's filesystem so they never block a runtime
+//! worker thread: a page of twenty titles touches two dozen cache files, and
+//! blocking the pool there serialised every other request behind them.
 
 use std::path::PathBuf;
 use std::time::{Duration, SystemTime};
@@ -49,36 +53,58 @@ impl DiskCache {
     }
 
     /// Any cached body, however old — used when the network is unavailable.
-    pub fn read_any(&self, key: &str) -> Option<String> {
+    ///
+    /// Every read reports how long ago the body was written: a caller that keeps
+    /// the body (the in-memory layer does) must keep this age with it, or a
+    /// months-old fallback would pass for something just fetched.
+    pub async fn read_any(&self, key: &str) -> Option<(String, Duration)> {
         let path = self.path(key)?;
-        std::fs::read_to_string(&path).ok().filter(|body| !body.is_empty())
+        let body = tokio::fs::read_to_string(&path).await.ok()?;
+        if body.is_empty() {
+            return None;
+        }
+        Some((body, self.age(&path).await.unwrap_or(Duration::MAX)))
     }
 
-    /// A cached body younger than `ttl`.
-    pub fn read_fresh(&self, key: &str, ttl: Duration) -> Option<String> {
+    /// A cached body younger than `ttl`, with how old it actually is.
+    pub async fn read_fresh(&self, key: &str, ttl: Duration) -> Option<(String, Duration)> {
         let path = self.path(key)?;
-        let modified = std::fs::metadata(&path).ok()?.modified().ok()?;
-        let age = SystemTime::now().duration_since(modified).ok()?;
+        let age = self.age(&path).await?;
         if age > ttl {
             return None;
         }
-        std::fs::read_to_string(&path).ok().filter(|body| !body.is_empty())
+        let body = tokio::fs::read_to_string(&path).await.ok()?;
+        if body.is_empty() {
+            return None;
+        }
+        Some((body, age))
     }
 
-    pub fn write(&self, key: &str, body: &str) {
-        let Some(path) = self.path(key) else { return };
+    /// Time since the file was written. `None` when the timestamp cannot be
+    /// read, which callers must treat as "old", never as "new".
+    async fn age(&self, path: &std::path::Path) -> Option<Duration> {
+        let metadata = tokio::fs::metadata(path).await.ok()?;
+        let modified = metadata.modified().ok()?;
+        let elapsed = SystemTime::now().duration_since(modified).ok()?;
+        Some(elapsed)
+    }
+
+    pub async fn write(&self, key: &str, body: &str) {
+        let Some(path) = self.path(key) else {
+            return;
+        };
         // Atomic replace so a half-written file is never read back. Two requests
         // for the same list can finish together (Home and Discover ask for the
         // same URLs), so each writer gets its own temporary file.
         let temp = crate::storage::temp_path(&path);
-        if let Err(error) = std::fs::write(&temp, body) {
+        if let Err(error) = tokio::fs::write(&temp, body).await {
             log::warn!("could not cache {}: {error}", path.display());
             return;
         }
-        if let Err(error) = std::fs::rename(&temp, &path) {
-            let _ = std::fs::remove_file(&temp);
+        if let Err(error) = tokio::fs::rename(&temp, &path).await {
+            let _ = tokio::fs::remove_file(&temp).await;
             log::warn!("could not commit cache file {}: {error}", path.display());
         }
     }
 
-}
+}

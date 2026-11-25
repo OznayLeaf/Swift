@@ -9,6 +9,8 @@ mod discover;
 mod engine;
 mod home;
 mod images;
+mod keyboard;
+mod languages;
 mod library;
 mod mature;
 mod models;
